@@ -1,0 +1,40 @@
+# PR 6 — PDF Parser
+
+## Branch: `usr/sakshammaggu/feat-pdf-parser`
+## Depends on: PR 5
+
+## Goal
+Parse PDF invoice attachments from emails to extract bill data.
+
+---
+
+## Tasks
+
+### 1. PDF Extraction (`parsers/pdf_parser.py`)
+- Use `pdfplumber` for text extraction (superior table support)
+- Extract text from all pages
+- Identify service from PDF content
+- Route to service-specific extraction logic
+
+### 2. PDF Content Patterns
+- Header: service name, order ID, date
+- Items table: name, qty, price, total
+- Charges: delivery, platform, taxes
+- Total: final amount
+
+### 3. Integration with Sync Engine
+- Check email attachments for PDFs during sync
+- Download, parse, create Bill
+- Prefer PDF over email body when both exist
+
+### 4. Upload Endpoint
+- `POST /api/bills/upload-pdf` — Accept PDF upload
+- Parse and return bill for review
+
+---
+
+## Acceptance Criteria
+- [ ] PDF text extraction works
+- [ ] Service identification from content
+- [ ] Bill creation from PDF
+- [ ] Upload endpoint processes PDFs
