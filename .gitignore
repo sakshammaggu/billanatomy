@@ -8,3 +8,6 @@ env/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+*.env
+*client_secret_777654070931-00phn74murncb9n7j6m4ph5eikvaqd5s.apps.googleusercontent.com.json
