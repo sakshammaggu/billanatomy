@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from beanie import Document, init_beanie
+import certifi
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
 
@@ -64,10 +65,18 @@ class DatabaseManager:
             if self.is_connected and self._database is not None:
                 return self._database
 
-            client = AsyncMongoClient(
-                cfg.mongodb_uri,
-                serverSelectionTimeoutMS=cfg.mongodb_server_selection_timeout_ms,
-            )
+            client_kwargs: dict[str, object] = {
+                "serverSelectionTimeoutMS": cfg.mongodb_server_selection_timeout_ms,
+            }
+            uri_lower = cfg.mongodb_uri.lower()
+            if (
+                uri_lower.startswith("mongodb+srv://")
+                and "tlscafile=" not in uri_lower
+                and "tls=false" not in uri_lower
+            ):
+                client_kwargs["tlsCAFile"] = certifi.where()
+
+            client = AsyncMongoClient(cfg.mongodb_uri, **client_kwargs)
             try:
                 await client.admin.command("ping")
                 database = client[cfg.mongodb_db_name]

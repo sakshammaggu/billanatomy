@@ -2,6 +2,7 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import certifi
 import pytest
 from pymongo.errors import ConnectionFailure
 
@@ -95,3 +96,26 @@ async def test_ping_resets_state_when_existing_connection_drops(test_settings: S
         assert await manager.ping(test_settings) is False
         assert manager.is_connected is False
         fake_client.close.assert_awaited_once()
+
+
+async def test_connect_uses_certifi_ca_for_atlas_srv() -> None:
+    """Atlas mongodb+srv:// URIs automatically configure certifi's CA bundle."""
+    atlas_settings = Settings(
+        _env_file=None,
+        mongodb_uri="mongodb+srv://user:pass@cluster0.example.mongodb.net/?retryWrites=true&w=majority",
+        mongodb_db_name="billanatomy_atlas",
+    )
+    manager = DatabaseManager()
+    fake_client = _make_fake_client()
+
+    with (
+        patch("app.database.AsyncMongoClient", return_value=fake_client) as client_cls,
+        patch("app.database.init_beanie", new_callable=AsyncMock),
+    ):
+        await manager.connect(atlas_settings)
+        client_cls.assert_called_once_with(
+            atlas_settings.mongodb_uri,
+            serverSelectionTimeoutMS=atlas_settings.mongodb_server_selection_timeout_ms,
+            tlsCAFile=certifi.where(),
+        )
+        await manager.disconnect()

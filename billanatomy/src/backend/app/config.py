@@ -32,7 +32,7 @@ class Settings(BaseSettings):
 
     mongodb_uri: str = "mongodb://localhost:27017"
     mongodb_db_name: str = "billanatomy"
-    mongodb_server_selection_timeout_ms: int = Field(default=3000, ge=100, le=60000)
+    mongodb_server_selection_timeout_ms: int = Field(default=5000, ge=100, le=60000)
 
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")

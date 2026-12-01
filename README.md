@@ -23,9 +23,9 @@ Copy `.env.example` to `.env` at the repository root and configure your values:
 - `BILLANATOMY_BACKEND_URI` (default: `http://localhost:8000`)
 - `NEXT_PUBLIC_API_URL` (default: `http://localhost:8000`)
 
-### 2. Start MongoDB
+### 2. Configure MongoDB
 
-Ensure MongoDB is running locally on `localhost:27017` (or set `BILLANATOMY_MONGODB_URI`).
+Either use **MongoDB Atlas** by setting `BILLANATOMY_MONGODB_URI="mongodb+srv://..."` in `.env`, or run MongoDB locally on `localhost:27017` (`Start-Service MongoDB`).
 
 ### 3. Run the Backend (FastAPI)
 
