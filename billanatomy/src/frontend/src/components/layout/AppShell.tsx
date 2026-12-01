@@ -26,7 +26,7 @@ export function AppShell({ title, subtitle, children }: AppShellProps) {
       {/* Tablet (collapsed 64px) and Desktop (240px or collapsed) sidebar */}
       <aside
         className={cn(
-          "hidden shrink-0 border-r border-border transition-all duration-200 md:block",
+          "relative z-40 hidden shrink-0 border-r border-border transition-all duration-200 md:block",
           collapsed ? "w-16" : "w-16 lg:w-60"
         )}
       >

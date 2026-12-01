@@ -117,11 +117,34 @@ export function Sidebar({
   };
 
   return (
-    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
+    <div className="relative flex h-full flex-col bg-sidebar text-sidebar-foreground">
+      {onToggleCollapse && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              onClick={onToggleCollapse}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="absolute -right-3.5 top-[18px] z-40 rounded-full border-border bg-card shadow-xs hover:bg-muted"
+            >
+              {collapsed ? (
+                <ChevronRight className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronLeft className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">
+            {collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          </TooltipContent>
+        </Tooltip>
+      )}
+
       <div
         className={cn(
           "flex h-16 items-center border-b border-sidebar-border px-4",
-          collapsed ? "justify-center px-2" : "justify-between"
+          collapsed ? "justify-center px-2" : "justify-start"
         )}
       >
         <Link
@@ -134,18 +157,6 @@ export function Sidebar({
           </div>
           {!collapsed && <span className="text-base">{APP_NAME}</span>}
         </Link>
-
-        {onToggleCollapse && !collapsed && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="hidden h-7 w-7 lg:inline-flex"
-            onClick={onToggleCollapse}
-            aria-label="Collapse sidebar"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-        )}
       </div>
 
       <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4" aria-label="Main navigation">
@@ -157,17 +168,9 @@ export function Sidebar({
       </nav>
 
       <div className="border-t border-sidebar-border p-3">
-        {onToggleCollapse && collapsed ? (
-          <div className="flex justify-center">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={onToggleCollapse}
-              aria-label="Expand sidebar"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </Button>
+        {collapsed ? (
+          <div className="text-center text-[11px] font-medium text-muted-foreground">
+            v0.2
           </div>
         ) : (
           <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
