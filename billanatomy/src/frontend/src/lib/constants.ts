@@ -1,0 +1,176 @@
+import type { DetailLevel, ServiceName, Vertical } from "@/types";
+
+export const APP_NAME = "BillAnatomy";
+export const APP_TAGLINE = "Dissect every rupee you spend";
+
+export interface VerticalMeta {
+  id: Vertical;
+  label: string;
+  color: string;
+  href: string;
+}
+
+export const VERTICAL_META: Record<Vertical, VerticalMeta> = {
+  food: {
+    id: "food",
+    label: "Food",
+    color: "#0D9488",
+    href: "/food",
+  },
+  quick_commerce: {
+    id: "quick_commerce",
+    label: "Quick Commerce",
+    color: "#2563EB",
+    href: "/quick-commerce",
+  },
+  rides: {
+    id: "rides",
+    label: "Rides",
+    color: "#B45309",
+    href: "/rides",
+  },
+  shopping: {
+    id: "shopping",
+    label: "Shopping",
+    color: "#EA580C",
+    href: "/shopping",
+  },
+  events: {
+    id: "events",
+    label: "Events",
+    color: "#7C3AED",
+    href: "/events",
+  },
+  travel: {
+    id: "travel",
+    label: "Travel",
+    color: "#4338CA",
+    href: "/travel",
+  },
+  subscriptions: {
+    id: "subscriptions",
+    label: "Subscriptions",
+    color: "#DB2777",
+    href: "/subscriptions",
+  },
+  other: {
+    id: "other",
+    label: "Other",
+    color: "#A3A3A3",
+    href: "/other",
+  },
+};
+
+export interface ServiceMeta {
+  id: ServiceName;
+  label: string;
+  color: string;
+  vertical: Vertical;
+}
+
+export const SERVICE_META: Record<ServiceName, ServiceMeta> = {
+  zomato: {
+    id: "zomato",
+    label: "Zomato",
+    color: "#E23744",
+    vertical: "food",
+  },
+  swiggy: {
+    id: "swiggy",
+    label: "Swiggy",
+    color: "#FC8019",
+    vertical: "food",
+  },
+  blinkit: {
+    id: "blinkit",
+    label: "Blinkit",
+    color: "#F7D94E",
+    vertical: "quick_commerce",
+  },
+  uber: {
+    id: "uber",
+    label: "Uber",
+    color: "#171717",
+    vertical: "rides",
+  },
+  rapido: {
+    id: "rapido",
+    label: "Rapido",
+    color: "#FFD700",
+    vertical: "rides",
+  },
+  district: {
+    id: "district",
+    label: "District",
+    color: "#2563EB",
+    vertical: "events",
+  },
+  bookmyshow: {
+    id: "bookmyshow",
+    label: "BookMyShow",
+    color: "#C0392B",
+    vertical: "events",
+  },
+  other: {
+    id: "other",
+    label: "Other",
+    color: "#A3A3A3",
+    vertical: "other",
+  },
+};
+
+export const FEE_TYPE_COLORS = {
+  delivery: "#92400E",
+  surge: "#C2410C",
+  platform: "#B45309",
+  convenience: "#9A3412",
+  handling: "#78350F",
+  shipping: "#A16207",
+} as const;
+
+export const DETAIL_LEVEL_META: Record<
+  DetailLevel,
+  { label: string; className: string }
+> = {
+  full: {
+    label: "Full",
+    className: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900",
+  },
+  totals_only: {
+    label: "Totals only",
+    className: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900",
+  },
+  parsed_needs_check: {
+    label: "Needs check",
+    className: "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-900",
+  },
+};
+
+export interface NavItem {
+  label: string;
+  href: string;
+  icon:
+    | "overview"
+    | "food"
+    | "rides"
+    | "quick_commerce"
+    | "events"
+    | "travel"
+    | "hidden_costs"
+    | "insights"
+    | "settings";
+  section: "primary" | "analytics" | "system";
+  readyInScaffold?: boolean;
+}
+
+export const NAV_ITEMS: NavItem[] = [
+  { label: "Overview", href: "/", icon: "overview", section: "primary", readyInScaffold: true },
+  { label: "Food", href: "/food", icon: "food", section: "primary" },
+  { label: "Rides", href: "/rides", icon: "rides", section: "primary" },
+  { label: "Quick Commerce", href: "/quick-commerce", icon: "quick_commerce", section: "primary" },
+  { label: "Events", href: "/events", icon: "events", section: "primary" },
+  { label: "Travel", href: "/travel", icon: "travel", section: "primary" },
+  { label: "Hidden Costs", href: "/hidden-costs", icon: "hidden_costs", section: "analytics" },
+  { label: "Insights", href: "/insights", icon: "insights", section: "analytics" },
+  { label: "Settings", href: "/settings", icon: "settings", section: "system" },
+];
