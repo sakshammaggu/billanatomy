@@ -53,6 +53,15 @@ Interactive 1-5 stars. Props: `value`, `onChange`, `size`, `readonly`
 ### EmptyState
 Illustration + title + description + CTA button.
 
+### ServiceSubsectionBar
+Horizontal tab/pill navigation bar positioned directly below vertical page headers (`/food`, `/rides`, `/events`, `/quick-commerce`).
+- First tab: `All <Vertical>` (`/food`, etc.)
+- Active service tabs: Brand color dot + label linking to `/<vertical>/<service>` (e.g., `/food/zomato`, `/rides/uber`, `/events/district`, `/quick-commerce/blinkit`)
+- Upcoming (`coming_soon`) service tabs: Brand dot (muted) + label + `Soon` outline badge (`text-[10px]`), `aria-disabled="true"`, `cursor-not-allowed`, non-navigable, matching Sidebar `Soon` behavior (`Swiggy`, `Rapido`, `BookMyShow`).
+
+### ComingSoonServiceState
+Fallback view when navigating directly to an upcoming service subsection URL (`/food/swiggy`), explaining the service is queued for Wave 2 with a button back to the vertical overview or active service.
+
 ---
 
 ## Page Layout Pattern

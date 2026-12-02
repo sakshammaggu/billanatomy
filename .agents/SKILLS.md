@@ -59,8 +59,9 @@ Types: `feat`, `fix`, `refactor`, `style`, `docs`, `chore`, `test`
 - Pydantic schemas go in `billanatomy/src/backend/app/schemas/`
 - Parser modules go in `billanatomy/src/backend/app/parsers/`
 - Config reads from env vars with the `BILLANATOMY_` prefix
-- Use `async` everywhere — FastAPI + Motor (async MongoDB driver)
+- Use `async` everywhere — FastAPI + PyMongo Async (`pymongo.AsyncMongoClient` with Beanie 2.x)
 - Always add type hints to function signatures
+- Keep canonical vertical/service rollout state (`active` vs `coming_soon`) synced between backend `app/models/catalog.py` and frontend `src/lib/constants.ts`
 
 ### Frontend (Next.js)
 - Use App Router (not Pages Router)

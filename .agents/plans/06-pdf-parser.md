@@ -13,7 +13,7 @@ Parse PDF invoice attachments from emails to extract bill data.
 ### 1. PDF Extraction (`parsers/pdf_parser.py`)
 - Use `pdfplumber` for text extraction (superior table support)
 - Extract text from all pages
-- Identify service from PDF content
+- Identify service from PDF content (Wave 1 active services: Zomato, Uber, Blinkit, District + generic fallback)
 - Route to service-specific extraction logic
 
 ### 2. PDF Content Patterns

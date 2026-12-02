@@ -16,7 +16,14 @@ Sidebar left + main content with header. Responsive collapse.
 ### Sidebar.tsx — Navigation
 📊 Overview, 🍕 Food, 🚗 Rides, ⚡ Quick Commerce, 🎬 Events, ✈️ Travel, 💸 Hidden Costs, 💡 Insights, ⚙️ Settings
 - Active item highlight, collapsible icon-only mode
+- Expandable service subsections under active multi-provider verticals (e.g., Food → All, Zomato, Swiggy `[Soon]` disabled)
 - BillAnatomy logo top, sync status bottom
+
+### ServiceSubsectionBar.tsx — In-page Service Subsections
+Horizontal segmented tabs rendered under vertical headers (`/food`, `/rides`, `/events`, `/quick-commerce`) with `All`, active service sub-routes, and disabled `Soon` tabs matching Sidebar styling.
+
+### ComingSoonServiceState.tsx
+Graceful fallback card when visiting an upcoming service subsection URL directly (e.g., `/food/swiggy`), linking back to the active service.
 
 ### Header.tsx
 Page title, date range picker, sync button, responsive

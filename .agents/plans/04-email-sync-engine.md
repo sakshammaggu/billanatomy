@@ -15,17 +15,12 @@ Sync trigger → Fetch new emails since last historyId
   → Store ProcessedEmail → pass to parser → create Bill → update SyncState
 ```
 
-## Known Senders Registry (`parsers/registry.py`)
+## Known Senders Registry (`parsers/registry.py` + `models/catalog.py`)
+Read known senders from `SERVICE_CATALOG` so active Wave 1 services (`zomato`, `uber`, `blinkit`, `district`) are synced first while Wave 2 services (`swiggy`, `rapido`, `bookmyshow`) remain registered with `status="coming_soon"` (`enabled=False`) until their dedicated PRs:
 ```python
-KNOWN_SENDERS = {
-    "zomato": { "emails": ["no-reply@zomato.com"], "vertical": "food" },
-    "swiggy": { "emails": ["noreply@swiggy.in"], "vertical": "food" },
-    "uber":   { "emails": ["noreply@uber.com"], "vertical": "rides" },
-    "rapido": { "emails": ["no-reply@rapido.bike"], "vertical": "rides" },
-    "blinkit":{ "emails": ["no-reply@blinkit.com"], "vertical": "quick_commerce" },
-    "district":{ "emails": ["noreply@district.in"], "vertical": "events" },
-    "bookmyshow":{ "emails": ["noreply@bookmyshow.com"], "vertical": "events" }
-}
+# Derived from SERVICE_CATALOG where status == ServiceStatus.ACTIVE
+# Wave 1 active: zomato (food), uber (rides), blinkit (quick_commerce), district (events)
+# Wave 2 coming_soon: swiggy (food), rapido (rides), bookmyshow (events)
 ```
 
 ## Gmail Service (`services/gmail.py`)
