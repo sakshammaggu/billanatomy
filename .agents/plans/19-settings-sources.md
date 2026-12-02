@@ -12,7 +12,7 @@ Settings page: connected sources, Gmail status, data management.
 1. **Connected Sources**: Gmail status, Sync Now / Disconnect, PDF Upload
 2. **Sync Settings**: Frequency display, backfill depth
 3. **Data Management**: Bill count, export (JSON/CSV), clear all
-4. **Supported Services**: Grid grouped by vertical driven by canonical service catalog (`Active`: Zomato, Uber, Blinkit, District; `Soon`: Swiggy, Rapido, BookMyShow)
+4. **Supported Services**: Grid grouped by vertical driven dynamically by backend `/api/status` (live parser/sync readiness + canonical catalog: `Active`: Zomato, Uber, Blinkit, District; `Soon`: Swiggy, Rapido, BookMyShow) — no static hardcoded status
 5. **About**: Version, changelog, license
 
 ## Components

@@ -23,7 +23,7 @@
 | Mobile | <768px | Hidden (hamburger) | 2-col | 1-col |
 
 ## Sidebar
-- Full: Logo, nav items with icons+labels, dividers, sync status
+- Full: Logo, nav items with icons+labels, dividers, live Gmail/sync status + System Status link (`/status`)
 - Subsections (active multi-service verticals): Expandable sub-list under active vertical (`All`, `<Active Service>`, `<Upcoming Service> [Soon]` disabled) with subtle left border (`ml-5 pl-2.5 border-l`)
 - Collapsed: Icons only, tooltips on hover (sub-items hidden to keep 64px rail clean; vertical page subsection bar provides full switching)
 - Mobile: Overlay slide-in on hamburger

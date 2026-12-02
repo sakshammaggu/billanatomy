@@ -14,10 +14,10 @@ Build the app shell — sidebar, header, theme, responsive layout.
 Sidebar left + main content with header. Responsive collapse.
 
 ### Sidebar.tsx — Navigation
-📊 Overview, 🍕 Food, 🚗 Rides, ⚡ Quick Commerce, 🎬 Events, ✈️ Travel, 💸 Hidden Costs, 💡 Insights, ⚙️ Settings
+📊 Overview, 🍕 Food, 🚗 Rides, ⚡ Quick Commerce, 🎬 Events, ✈️ Travel, 💸 Hidden Costs, 💡 Insights, ⚙️ Settings, 📡 System Status (`/status`)
 - Active item highlight, collapsible icon-only mode
 - Expandable service subsections under active multi-provider verticals (e.g., Food → All, Zomato, Swiggy `[Soon]` disabled)
-- BillAnatomy logo top, sync status bottom
+- BillAnatomy logo top, live Gmail/sync status bottom (fetched dynamically)
 
 ### ServiceSubsectionBar.tsx — In-page Service Subsections
 Horizontal segmented tabs rendered under vertical headers (`/food`, `/rides`, `/events`, `/quick-commerce`) with `All`, active service sub-routes, and disabled `Soon` tabs matching Sidebar styling.
