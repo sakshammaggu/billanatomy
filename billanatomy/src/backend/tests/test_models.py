@@ -18,6 +18,8 @@ from app.models import (
     BillItem,
     DetailLevel,
     MerchantFields,
+    OAuthCredential,
+    OAuthState,
     ProcessedEmailFields,
     ProcessedEmailStatus,
     ServiceName,
@@ -177,11 +179,11 @@ def test_sync_email_and_merchant_field_validation() -> None:
 
 
 async def test_init_beanie_registers_all_models_and_partial_indexes() -> None:
-    """init_beanie initializes all 4 document models and declares safe partial unique indexes."""
+    """init_beanie initializes all 6 document models and declares safe partial unique indexes."""
     fake_db = InMemoryAsyncDatabase()
     await init_beanie(database=fake_db, document_models=DOCUMENT_MODELS)  # type: ignore[arg-type]
 
-    assert len(DOCUMENT_MODELS) == 4
+    assert len(DOCUMENT_MODELS) == 6
     bill_indexes = await fake_db["bills"].index_information()
     assert bill_indexes["uniq_source_email_id"]["partialFilterExpression"] == {
         "source_email_id": {"$type": "string"}
@@ -193,6 +195,27 @@ async def test_init_beanie_registers_all_models_and_partial_indexes() -> None:
     assert "uniq_sync_source" in await fake_db["sync_states"].index_information()
     assert "uniq_gmail_message_id" in await fake_db["processed_emails"].index_information()
     assert "uniq_service_raw_merchant" in await fake_db["merchants"].index_information()
+    assert "uniq_oauth_provider" in await fake_db["oauth_credentials"].index_information()
+    oauth_state_indexes = await fake_db["oauth_states"].index_information()
+    assert "uniq_oauth_state_nonce" in oauth_state_indexes
+    assert "ttl_oauth_state_expires" in oauth_state_indexes
+
+    cred = OAuthCredential(
+        provider=" Google Gmail ",
+        account_email="  User@Example.COM ",
+        encrypted_refresh_token="enc-refresh",
+        scopes=["gmail.readonly", "gmail.readonly"],
+    )
+    assert cred.provider == "google_gmail"
+    assert cred.account_email == "user@example.com"
+    assert cred.scopes == ["gmail.readonly"]
+
+    state_doc = OAuthState(
+        state_nonce="nonce-12345678",
+        encrypted_code_verifier="enc-verifier",
+        expires_at=datetime(2026, 12, 2, 18, 0),
+    )
+    assert state_doc.expires_at.tzinfo == timezone.utc
 
     # Verify Bill can be instantiated after Beanie init without errors
     bill = Bill(

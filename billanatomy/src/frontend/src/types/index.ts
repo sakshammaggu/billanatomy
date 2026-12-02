@@ -98,3 +98,154 @@ export interface HealthStatus {
   db: "connected" | "disconnected";
   version: string;
 }
+
+export interface AuthStatus {
+  connected: boolean;
+  email: string | null;
+  last_synced: string | null;
+  sync_status: "idle" | "syncing" | "error";
+  needs_reauth: boolean;
+  scopes: string[];
+  connected_at: string | null;
+  configured: boolean;
+}
+
+export interface GoogleAuthUrlResponse {
+  auth_url: string;
+  expires_in: number;
+}
+
+export interface AuthDisconnectResponse {
+  disconnected: boolean;
+  revoked: boolean;
+  message: string;
+}
+
+export type InfraHealthState =
+  | "operational"
+  | "partial"
+  | "degraded"
+  | "unavailable"
+  | "unconfigured";
+
+export type ServiceOperationalState =
+  | "operational"
+  | "awaiting_sync"
+  | "awaiting_parser"
+  | "coming_soon"
+  | "degraded";
+
+export type VerticalOperationalState =
+  | "operational"
+  | "catalog_ready"
+  | "planned"
+  | "degraded";
+
+export type FeatureOperationalState =
+  | "live"
+  | "partial"
+  | "planned"
+  | "degraded";
+
+export interface InfrastructureComponentStatus {
+  id: string;
+  name: string;
+  status: InfraHealthState;
+  summary: string;
+  details: Record<string, unknown>;
+}
+
+export interface DatabaseCollectionStats {
+  bills: number | null;
+  reviewed_bills: number | null;
+  processed_emails: number | null;
+  merchants: number | null;
+  sync_states: number | null;
+  oauth_credentials: number | null;
+  oauth_states: number | null;
+}
+
+export interface DetailLevelStatus {
+  id: DetailLevel;
+  label: string;
+  bill_count: number | null;
+}
+
+export interface ServiceLiveStatus {
+  id: string;
+  label: string;
+  vertical: string;
+  vertical_label: string;
+  color: string;
+  href: string;
+  rollout_wave: number;
+  rollout_status: ServiceStatus;
+  parser_ready: boolean;
+  sync_ready: boolean;
+  known_senders_count: number;
+  bill_count: number | null;
+  total_spend: number | null;
+  processed_email_count: number | null;
+  last_bill_at: string | null;
+  operational_status: ServiceOperationalState;
+  status_reason: string;
+}
+
+export interface VerticalLiveStatus {
+  id: string;
+  label: string;
+  color: string;
+  href: string;
+  target_pr: string;
+  operational_status: VerticalOperationalState;
+  status_reason: string;
+  active_services: string[];
+  upcoming_services: string[];
+  parsers_ready: number;
+  total_catalog_services: number;
+  api_ready: boolean;
+  bill_count: number | null;
+  total_spend: number | null;
+  last_bill_at: string | null;
+}
+
+export interface FeatureLiveStatus {
+  id: string;
+  name: string;
+  category: "core" | "ingestion" | "verticals" | "analytics" | "experience";
+  status: FeatureOperationalState;
+  target_pr: string;
+  summary: string;
+  checks: string[];
+  href: string | null;
+}
+
+export interface StatusSummaryCounts {
+  verticals_total: number;
+  verticals_with_active_catalog: number;
+  verticals_with_data: number;
+  services_total: number;
+  services_active_wave: number;
+  services_coming_soon: number;
+  services_parsers_ready: number;
+  features_total: number;
+  features_live: number;
+  features_partial: number;
+  features_planned: number;
+}
+
+export interface SystemStatusResponse {
+  overall_status: "healthy" | "degraded";
+  checked_at: string;
+  app_name: string;
+  version: string;
+  environment: string;
+  uptime_seconds: number;
+  summary: StatusSummaryCounts;
+  infrastructure: InfrastructureComponentStatus[];
+  database_collections: DatabaseCollectionStats;
+  detail_levels: DetailLevelStatus[];
+  verticals: VerticalLiveStatus[];
+  services: ServiceLiveStatus[];
+  features: FeatureLiveStatus[];
+}

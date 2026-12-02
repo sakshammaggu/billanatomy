@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Activity,
   Car,
   ChevronLeft,
   ChevronRight,
@@ -25,6 +26,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useAuthStatus } from "@/hooks";
 import { APP_NAME, NAV_ITEMS, type NavItem } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 
@@ -38,6 +40,7 @@ const NAV_ICONS: Record<NavItem["icon"], React.ComponentType<{ className?: strin
   hidden_costs: CircleDollarSign,
   insights: Lightbulb,
   settings: Settings,
+  status: Activity,
 };
 
 interface SidebarProps {
@@ -52,10 +55,66 @@ export function Sidebar({
   onNavigate,
 }: SidebarProps) {
   const pathname = usePathname();
+  const { data: authStatus } = useAuthStatus();
 
   const primaryItems = NAV_ITEMS.filter((item) => item.section === "primary");
   const analyticsItems = NAV_ITEMS.filter((item) => item.section === "analytics");
   const systemItems = NAV_ITEMS.filter((item) => item.section === "system");
+
+  const renderGmailFooter = () => {
+    const isConnected = Boolean(authStatus?.connected);
+    const needsReauth = Boolean(authStatus?.needs_reauth);
+    const dotClass = isConnected
+      ? "bg-emerald-500"
+      : needsReauth
+        ? "bg-amber-500"
+        : "bg-neutral-400";
+    const statusTitle = isConnected
+      ? "Gmail Connected"
+      : needsReauth
+        ? "Gmail Reconnect Needed"
+        : "Gmail Not Connected";
+    const statusDetail = isConnected
+      ? authStatus?.email ?? "Connected"
+      : needsReauth
+        ? "Authorization expired"
+        : "Connect in Settings";
+
+    if (collapsed) {
+      return (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Link
+              href="/settings"
+              onClick={onNavigate}
+              aria-label={statusTitle}
+              className="flex items-center justify-center rounded-lg py-2 hover:bg-muted"
+            >
+              <span className={cn("h-2.5 w-2.5 rounded-full", dotClass)} />
+            </Link>
+          </TooltipTrigger>
+          <TooltipContent side="right">
+            {statusTitle}
+            {isConnected && authStatus?.email ? ` (${authStatus.email})` : ""}
+          </TooltipContent>
+        </Tooltip>
+      );
+    }
+
+    return (
+      <Link
+        href="/settings"
+        onClick={onNavigate}
+        className="block rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted"
+      >
+        <div className="flex items-center gap-2 font-medium text-foreground">
+          <span className={cn("h-2 w-2 shrink-0 rounded-full", dotClass)} />
+          <span className="truncate">{statusTitle}</span>
+        </div>
+        <p className="mt-0.5 truncate pl-4">{statusDetail}</p>
+      </Link>
+    );
+  };
 
   const renderNavItem = (item: NavItem) => {
     const Icon = NAV_ICONS[item.icon];
@@ -168,16 +227,7 @@ export function Sidebar({
       </nav>
 
       <div className="border-t border-sidebar-border p-3">
-        {collapsed ? (
-          <div className="text-center text-[11px] font-medium text-muted-foreground">
-            v0.2
-          </div>
-        ) : (
-          <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-            <p className="font-medium text-foreground">Scaffold v0.2.0</p>
-            <p className="mt-0.5">PR 1 · Core foundation</p>
-          </div>
-        )}
+        {renderGmailFooter()}
       </div>
     </div>
   );

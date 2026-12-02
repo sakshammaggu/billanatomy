@@ -19,6 +19,7 @@ Landing page: total spend, fees, orders, spend by vertical, recent orders, insig
 ## Data Fetching
 - `GET /api/bills/stats/overview?date_from=...&date_to=...`
 - `GET /api/bills?limit=10&sort_by=order_date`
+- `GET /api/status` (live backend status across infrastructure, Gmail OAuth, verticals, services, parsers, and features — never hardcoded locally; links to `/status` for full matrix)
 
 ## Interactivity
 - Click KPI → navigate to relevant page

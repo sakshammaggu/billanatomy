@@ -1,0 +1,307 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+
+import { ConnectGmailButton } from "@/components/auth/ConnectGmailButton";
+import { DisconnectGmailDialog } from "@/components/auth/DisconnectGmailDialog";
+import { GoogleBrandMark } from "@/components/auth/GoogleBrandMark";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useAuthStatus } from "@/hooks";
+import { getApiErrorMessage } from "@/lib/api";
+import { formatBillDate, formatRelativeTime } from "@/lib/utils";
+
+interface GmailConnectionCardProps {
+  compact?: boolean;
+}
+
+export function GmailConnectionCard({ compact = false }: GmailConnectionCardProps) {
+  const {
+    data: authStatus,
+    isLoading,
+    isValidating,
+    error,
+    mutate,
+  } = useAuthStatus();
+  const [actionError, setActionError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
+
+  const handleDisconnected = async (message: string) => {
+    setActionNotice(message);
+    await mutate();
+  };
+
+  const renderStatusBadge = () => {
+    if (isLoading) {
+      return <Skeleton className="h-5 w-24 rounded-full" />;
+    }
+    if (error || !authStatus) {
+      return (
+        <Badge
+          variant="outline"
+          className="border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+        >
+          Status Unavailable
+        </Badge>
+      );
+    }
+    if (!authStatus.configured) {
+      return (
+        <Badge
+          variant="outline"
+          className="border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+        >
+          Setup Required
+        </Badge>
+      );
+    }
+    if (authStatus.needs_reauth) {
+      return (
+        <Badge
+          variant="outline"
+          className="border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+        >
+          Needs Reconnect
+        </Badge>
+      );
+    }
+    if (authStatus.connected) {
+      return (
+        <Badge
+          variant="outline"
+          className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+        >
+          Connected
+        </Badge>
+      );
+    }
+    return <Badge variant="secondary">Not Connected</Badge>;
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40">
+            <GoogleBrandMark className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>Gmail Receipt Source</CardTitle>
+              {renderStatusBadge()}
+            </div>
+            <CardDescription className="mt-1">
+              Read-only OAuth2 access (
+              <code className="font-mono text-xs">gmail.readonly</code>) with
+              Fernet-encrypted refresh tokens at rest.
+            </CardDescription>
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => void mutate()}
+          disabled={isValidating}
+          aria-label="Refresh Gmail connection status"
+        >
+          <RefreshCw
+            className={`h-4 w-4 ${isValidating ? "animate-spin" : ""}`}
+          />
+        </Button>
+      </CardHeader>
+
+      <Separator />
+
+      <CardContent className="space-y-4 pt-4">
+        {actionError && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50/70 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+            <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+        )}
+
+        {actionNotice && !actionError && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{actionNotice}</span>
+          </div>
+        )}
+
+        {isLoading ? (
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-72" />
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="h-10 w-44" />
+          </div>
+        ) : error || !authStatus ? (
+          <div className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50/70 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5">
+              <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-medium">Unable to load Gmail status</p>
+                <p className="mt-0.5 text-xs opacity-90">
+                  {getApiErrorMessage(
+                    error,
+                    "Ensure FastAPI and MongoDB are running and retry."
+                  )}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void mutate()}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : !authStatus.configured ? (
+          <div className="space-y-3">
+            <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-medium">Google OAuth credentials not configured</p>
+                <p className="mt-1 text-xs opacity-90">
+                  Set{" "}
+                  <code className="font-mono">BILLANATOMY_GOOGLE_CLIENT_ID</code>,{" "}
+                  <code className="font-mono">
+                    BILLANATOMY_GOOGLE_CLIENT_SECRET
+                  </code>
+                  , and{" "}
+                  <code className="font-mono">
+                    BILLANATOMY_GOOGLE_REDIRECT_URI
+                  </code>{" "}
+                  in <code className="font-mono">.env</code> and restart the
+                  backend server.
+                </p>
+              </div>
+            </div>
+            <ConnectGmailButton disabled onError={setActionError} />
+          </div>
+        ) : authStatus.connected ? (
+          <div className="space-y-4">
+            <div className="flex flex-col gap-4 rounded-lg border border-emerald-200/80 bg-emerald-50/50 p-4 dark:border-emerald-900/70 dark:bg-emerald-950/20 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <Mail className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span className="truncate">{authStatus.email}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Last synced:{" "}
+                  {authStatus.last_synced
+                    ? `${formatRelativeTime(authStatus.last_synced)} (${formatBillDate(authStatus.last_synced)})`
+                    : "Never synced yet (email sync engine arrives in PR 4)"}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {compact && (
+                  <Button asChild variant="outline" size="sm" className="gap-1.5">
+                    <Link href="/settings">
+                      <span>Manage</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </Button>
+                )}
+                <DisconnectGmailDialog
+                  email={authStatus.email}
+                  onDisconnected={handleDisconnected}
+                  onError={setActionError}
+                />
+              </div>
+            </div>
+
+            {!compact && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  Connected{" "}
+                  {authStatus.connected_at
+                    ? formatBillDate(authStatus.connected_at, "MMM d, yyyy 'at' h:mm a")
+                    : "recently"}
+                </span>
+                <span>·</span>
+                <span>
+                  Scope:{" "}
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+                    gmail.readonly
+                  </code>
+                </span>
+              </div>
+            )}
+          </div>
+        ) : authStatus.needs_reauth ? (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-medium">
+                  Gmail authorization needs to be reconnected
+                </p>
+                <p className="mt-1 text-xs opacity-90">
+                  Access for{" "}
+                  <span className="font-medium">
+                    {authStatus.email ?? "your Google account"}
+                  </span>{" "}
+                  expired, was revoked, or cannot be decrypted with the current
+                  key. Reconnect or disconnect below.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <ConnectGmailButton
+                label="Reconnect Gmail"
+                onError={setActionError}
+              />
+              <DisconnectGmailDialog
+                email={authStatus.email}
+                onDisconnected={handleDisconnected}
+                onError={setActionError}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1 text-sm">
+              <p className="font-medium text-foreground">
+                Connect your Gmail inbox to scan bills and receipts
+              </p>
+              <p className="text-xs text-muted-foreground">
+                BillAnatomy requests read-only access and stores your refresh
+                token encrypted in MongoDB. We never send, edit, or delete
+                emails.
+              </p>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <ConnectGmailButton onError={setActionError} />
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

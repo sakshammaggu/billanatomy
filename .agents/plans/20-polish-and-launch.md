@@ -27,6 +27,9 @@ Mobile testing, touch-friendly targets, swipe drawers, mobile nav
 ### Performance
 Debounce filters, lazy load charts, optimize MongoDB indexes, caching headers
 
+### Status & Diagnostics (`/status`)
+Verify `GET /api/status` and `/status` show every vertical, service, parser, and platform feature dynamically reflecting production runtime readiness (no hardcoded frontend flags).
+
 ### README Update
 Description, screenshots, setup instructions, env vars docs, tech stack, contributing guide
 

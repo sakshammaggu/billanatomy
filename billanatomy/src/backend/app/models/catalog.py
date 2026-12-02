@@ -7,6 +7,78 @@ from pydantic import BaseModel, ConfigDict
 from app.models.enums import ServiceName, ServiceStatus, Vertical
 
 
+class VerticalDefinition(BaseModel):
+    """Immutable metadata describing a supported spending vertical."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: Vertical
+    label: str
+    color: str
+    href: str
+    target_pr: str
+
+
+VERTICAL_CATALOG: dict[Vertical, VerticalDefinition] = {
+    Vertical.FOOD: VerticalDefinition(
+        id=Vertical.FOOD,
+        label="Food",
+        color="#0D9488",
+        href="/food",
+        target_pr="PR 10",
+    ),
+    Vertical.QUICK_COMMERCE: VerticalDefinition(
+        id=Vertical.QUICK_COMMERCE,
+        label="Quick Commerce",
+        color="#2563EB",
+        href="/quick-commerce",
+        target_pr="PR 12",
+    ),
+    Vertical.RIDES: VerticalDefinition(
+        id=Vertical.RIDES,
+        label="Rides",
+        color="#B45309",
+        href="/rides",
+        target_pr="PR 11",
+    ),
+    Vertical.EVENTS: VerticalDefinition(
+        id=Vertical.EVENTS,
+        label="Events",
+        color="#7C3AED",
+        href="/events",
+        target_pr="PR 13",
+    ),
+    Vertical.TRAVEL: VerticalDefinition(
+        id=Vertical.TRAVEL,
+        label="Travel",
+        color="#4338CA",
+        href="/travel",
+        target_pr="Post-Wave 1",
+    ),
+    Vertical.SUBSCRIPTIONS: VerticalDefinition(
+        id=Vertical.SUBSCRIPTIONS,
+        label="Subscriptions",
+        color="#DB2777",
+        href="/subscriptions",
+        target_pr="Post-Wave 1",
+    ),
+    Vertical.SHOPPING: VerticalDefinition(
+        id=Vertical.SHOPPING,
+        label="Shopping",
+        color="#EA580C",
+        href="/shopping",
+        target_pr="Post-Wave 1",
+    ),
+    Vertical.OTHER: VerticalDefinition(
+        id=Vertical.OTHER,
+        label="Other",
+        color="#A3A3A3",
+        href="/other",
+        target_pr="PR 7",
+    ),
+}
+
+
 class ServiceDefinition(BaseModel):
     """Immutable metadata describing a supported or upcoming service subsection."""
 
@@ -148,3 +220,18 @@ def infer_vertical_for_service(service: str) -> str | None:
     """Return the default vertical slug for a catalog service, or None if unknown."""
     definition = get_service_definition(service)
     return definition.vertical.value if definition is not None else None
+
+
+def get_vertical_definition(vertical: str) -> VerticalDefinition | None:
+    """Return catalog metadata for a spending vertical slug, or None if unknown."""
+    normalized = vertical.strip().lower()
+    try:
+        key = Vertical(normalized)
+    except ValueError:
+        return None
+    return VERTICAL_CATALOG.get(key)
+
+
+def list_verticals() -> list[VerticalDefinition]:
+    """List all canonical spending verticals in display order."""
+    return list(VERTICAL_CATALOG.values())

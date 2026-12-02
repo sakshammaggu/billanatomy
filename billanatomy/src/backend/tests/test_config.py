@@ -1,6 +1,7 @@
 """Tests for environment configuration loading and validation."""
 
 import pytest
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from app.config import Settings, get_settings
@@ -59,3 +60,26 @@ def test_get_settings_is_cached_and_clearable() -> None:
     second = get_settings()
     assert first is second
     get_settings.cache_clear()
+
+
+def test_google_oauth_and_fernet_key_validation() -> None:
+    """Fernet key format and Google OAuth client config helper validate cleanly."""
+    valid_key = Fernet.generate_key().decode("ascii")
+    settings = Settings(
+        _env_file=None,
+        google_client_id="cid-123.apps.googleusercontent.com",
+        google_client_secret="csec-secret",
+        google_redirect_uri=" http://localhost:8000/api/auth/google/callback ",
+        token_encryption_key=valid_key,
+    )
+    assert settings.is_google_oauth_configured is True
+    assert settings.google_redirect_uri == "http://localhost:8000/api/auth/google/callback"
+    assert settings.google_client_config["web"]["client_id"] == "cid-123.apps.googleusercontent.com"
+    assert "csec-secret" not in repr(settings)
+    assert valid_key not in repr(settings)
+
+    with pytest.raises(ValidationError, match="Fernet"):
+        Settings(_env_file=None, token_encryption_key="not-a-valid-fernet-key")
+
+    incomplete = Settings(_env_file=None, google_client_id="only-id")
+    assert incomplete.is_google_oauth_configured is False

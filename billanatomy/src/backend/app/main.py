@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pymongo.errors import PyMongoError
 
 from app.api import api_router
+from app.api.auth import google_oauth_callback
 from app.config import Settings, get_settings
 from app.database import DatabaseManager, db_manager
 
@@ -77,6 +78,12 @@ def create_app(
     )
 
     application.include_router(api_router, prefix="/api")
+    application.add_api_route(
+        "/auth/google/callback",
+        google_oauth_callback,
+        methods=["GET"],
+        include_in_schema=False,
+    )
 
     @application.get("/", tags=["root"], summary="Service metadata")
     async def root() -> dict[str, str]:

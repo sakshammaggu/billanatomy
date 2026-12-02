@@ -39,12 +39,15 @@ Implement Gmail OAuth2 flow so users can connect their Gmail account to BillAnat
 - Connected status display with email
 - Disconnect with confirmation dialog
 - OAuth callback page at `/auth/callback`
+- Settings Connected Sources page at `/settings`
+- Live System, Vertical, Service & Feature Status (`GET /api/status`, Overview `/` summary + dedicated `/status` page) driven dynamically from backend route/parser/catalog/DB introspection (no hardcoded frontend status)
 
 ---
 
 ## Acceptance Criteria
-- [ ] OAuth consent screen opens correctly
-- [ ] Tokens stored encrypted in MongoDB
-- [ ] Status endpoint reports connection state
-- [ ] Token refresh works
-- [ ] Disconnect revokes and clears tokens
+- [x] OAuth consent screen opens correctly
+- [x] Tokens stored encrypted in MongoDB
+- [x] Status endpoint reports connection state
+- [x] Token refresh works
+- [x] Disconnect revokes and clears tokens
+- [x] Dynamic `/api/status` & `/status` + Overview live status reflect real backend routes, parsers, catalog, and DB counts
