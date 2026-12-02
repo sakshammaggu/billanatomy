@@ -5,6 +5,7 @@ import type {
   AuthStatus,
   GoogleAuthUrlResponse,
   HealthStatus,
+  SystemStatusResponse,
 } from "@/types";
 
 export const API_BASE_URL =
@@ -96,5 +97,13 @@ export async function disconnectGmail(): Promise<AuthDisconnectResponse> {
   const response = await apiClient.post<AuthDisconnectResponse>(
     "/api/auth/disconnect"
   );
+  return response.data;
+}
+
+/**
+ * Fetch live dynamic status across infrastructure, verticals, services, parsers, and features.
+ */
+export async function fetchSystemStatus(): Promise<SystemStatusResponse> {
+  const response = await apiClient.get<SystemStatusResponse>("/api/status");
   return response.data;
 }

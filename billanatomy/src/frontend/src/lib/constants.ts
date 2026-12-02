@@ -191,7 +191,8 @@ export interface NavItem {
     | "travel"
     | "hidden_costs"
     | "insights"
-    | "settings";
+    | "settings"
+    | "status";
   section: "primary" | "analytics" | "system";
   readyInScaffold?: boolean;
 }
@@ -206,4 +207,5 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Hidden Costs", href: "/hidden-costs", icon: "hidden_costs", section: "analytics" },
   { label: "Insights", href: "/insights", icon: "insights", section: "analytics" },
   { label: "Settings", href: "/settings", icon: "settings", section: "system", readyInScaffold: true },
+  { label: "System Status", href: "/status", icon: "status", section: "system", readyInScaffold: true },
 ];

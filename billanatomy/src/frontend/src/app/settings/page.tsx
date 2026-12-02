@@ -1,8 +1,12 @@
 "use client";
 
+import Link from "next/link";
+import { ArrowRight, RefreshCw } from "lucide-react";
+
 import { GmailConnectionCard } from "@/components/auth";
 import { AppShell } from "@/components/layout";
-import { Badge } from "@/components/ui/badge";
+import { LiveServicesGrid } from "@/components/status";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -11,17 +15,26 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
-import { SERVICE_META, VERTICAL_META } from "@/lib/constants";
+import { useSystemStatus } from "@/hooks";
+import { getApiErrorMessage } from "@/lib/api";
 
 export default function SettingsPage() {
-  const catalogServices = Object.values(SERVICE_META).filter(
+  const {
+    data: systemStatus,
+    isLoading,
+    isValidating,
+    error,
+    mutate,
+  } = useSystemStatus();
+
+  const services = systemStatus?.services.filter(
     (service) => service.id !== "other"
   );
 
   return (
     <AppShell
       title="Settings"
-      subtitle="Connected email sources and supported service rollout status"
+      subtitle="Connected email sources and live supported service catalog"
     >
       <div className="space-y-6">
         <section aria-labelledby="connected-sources-heading" className="space-y-3">
@@ -42,54 +55,50 @@ export default function SettingsPage() {
 
         <section aria-labelledby="supported-services-heading">
           <Card>
-            <CardHeader>
-              <CardTitle id="supported-services-heading">
-                Supported Services Registry
-              </CardTitle>
-              <CardDescription>
-                Wave 1 providers are active in the sync &amp; subsection
-                catalog; Wave 2 providers launch with dedicated parsers.
-              </CardDescription>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <CardTitle id="supported-services-heading">
+                  Live Service &amp; Parser Registry
+                </CardTitle>
+                <CardDescription>
+                  Fetched dynamically from backend{" "}
+                  <code className="font-mono text-xs">GET /api/status</code>{" "}
+                  (rollout wave, parser module detection, and live bill counts).
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => void mutate()}
+                  disabled={isValidating}
+                  aria-label="Refresh service registry status"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${isValidating ? "animate-spin" : ""}`}
+                  />
+                </Button>
+                <Button asChild variant="outline" size="sm" className="gap-1.5">
+                  <Link href="/status">
+                    <span>Full Status</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </div>
             </CardHeader>
             <Separator />
             <CardContent className="pt-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {catalogServices.map((service) => {
-                  const vertical = VERTICAL_META[service.vertical];
-                  const isActive = service.status === "active";
-                  return (
-                    <div
-                      key={service.id}
-                      className="flex items-center justify-between rounded-lg border border-border bg-background px-3.5 py-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full border border-black/10"
-                          style={{ backgroundColor: service.color }}
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">
-                            {service.label}
-                          </p>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {vertical.label} · Wave {service.rolloutWave}
-                          </p>
-                        </div>
-                      </div>
-                      <Badge
-                        variant="outline"
-                        className={
-                          isActive
-                            ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
-                            : "text-muted-foreground"
-                        }
-                      >
-                        {isActive ? "Active" : "Soon"}
-                      </Badge>
-                    </div>
-                  );
-                })}
-              </div>
+              {error ? (
+                <p className="text-sm text-destructive">
+                  {getApiErrorMessage(
+                    error,
+                    "Unable to load live service status from backend."
+                  )}
+                </p>
+              ) : (
+                <LiveServicesGrid services={services} isLoading={isLoading} />
+              )}
             </CardContent>
           </Card>
         </section>

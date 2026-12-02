@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Activity,
   Car,
   ChevronLeft,
   ChevronRight,
@@ -39,6 +40,7 @@ const NAV_ICONS: Record<NavItem["icon"], React.ComponentType<{ className?: strin
   hidden_costs: CircleDollarSign,
   insights: Lightbulb,
   settings: Settings,
+  status: Activity,
 };
 
 interface SidebarProps {

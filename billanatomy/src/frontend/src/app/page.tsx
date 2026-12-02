@@ -1,9 +1,25 @@
 "use client";
 
-import { CheckCircle2, AlertTriangle, XCircle, Database, Server, Layers } from "lucide-react";
+import Link from "next/link";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Database,
+  Layers,
+  Mail,
+  Server,
+  XCircle,
+} from "lucide-react";
 
 import { GmailConnectionCard } from "@/components/auth";
 import { AppShell } from "@/components/layout";
+import {
+  FeatureStatusBadge,
+  LiveServicesGrid,
+  LiveVerticalsGrid,
+} from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,98 +31,127 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useHealth } from "@/hooks";
+import { useAuthStatus, useHealth, useSystemStatus } from "@/hooks";
 import { API_BASE_URL } from "@/lib/api";
-import { DETAIL_LEVEL_META, VERTICAL_META } from "@/lib/constants";
-import { formatINR } from "@/lib/utils";
+import { DETAIL_LEVEL_META } from "@/lib/constants";
 
 export default function HomePage() {
-  const { data: health, isLoading, isValidating, error, mutate } = useHealth();
+  const { data: health, isLoading: isHealthLoading, isValidating, error: healthError, mutate: mutateHealth } = useHealth();
+  const { data: authStatus, isLoading: isAuthLoading } = useAuthStatus();
+  const {
+    data: systemStatus,
+    isLoading: isStatusLoading,
+    isValidating: isStatusValidating,
+    error: statusError,
+    mutate: mutateStatus,
+  } = useSystemStatus();
 
-  const verticals = Object.values(VERTICAL_META).filter(
-    (v) => v.id !== "other"
-  );
+  const handleRefreshAll = () => {
+    void mutateHealth();
+    void mutateStatus();
+  };
 
   return (
     <AppShell
       title="Overview"
-      subtitle="System health and Gmail source connection"
+      subtitle="Live system health, Gmail OAuth connection, and platform feature status"
     >
       <div className="space-y-6">
-        {/* Top KPI-style scaffold status strip */}
+        {/* Top Live Status KPI Strip */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Card>
             <CardHeader className="pb-2">
               <CardDescription className="flex items-center justify-between text-xs">
-                <span>Backend API</span>
-                <Server className="h-4 w-4 text-muted-foreground" />
-              </CardDescription>
-              <CardTitle className="text-2xl font-bold tracking-tight">
-                {isLoading ? (
-                  <Skeleton className="h-8 w-28" />
-                ) : error ? (
-                  "Offline"
-                ) : (
-                  `v${health?.version ?? "0.2.0"}`
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              {API_BASE_URL}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription className="flex items-center justify-between text-xs">
-                <span>MongoDB Status</span>
+                <span>Backend &amp; MongoDB</span>
                 <Database className="h-4 w-4 text-muted-foreground" />
               </CardDescription>
               <CardTitle className="text-2xl font-bold tracking-tight capitalize">
-                {isLoading ? (
-                  <Skeleton className="h-8 w-32" />
-                ) : error ? (
-                  "Unreachable"
+                {isHealthLoading ? (
+                  <Skeleton className="h-8 w-28" />
+                ) : healthError ? (
+                  "Offline"
                 ) : (
                   health?.db ?? "disconnected"
                 )}
               </CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">
-              PyMongo Async + Beanie ODM
+              {health ? `v${health.version} · ` : ""}
+              {systemStatus?.database_collections.bills !== null &&
+              systemStatus?.database_collections.bills !== undefined
+                ? `${systemStatus.database_collections.bills} bills stored`
+                : API_BASE_URL}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className="pb-2">
               <CardDescription className="flex items-center justify-between text-xs">
-                <span>Currency Formatting</span>
-                <Layers className="h-4 w-4 text-muted-foreground" />
+                <span>Gmail Source</span>
+                <Mail className="h-4 w-4 text-muted-foreground" />
               </CardDescription>
               <CardTitle className="text-2xl font-bold tracking-tight">
-                {formatINR(142000)}
+                {isAuthLoading ? (
+                  <Skeleton className="h-8 w-28" />
+                ) : authStatus?.connected ? (
+                  "Connected"
+                ) : authStatus?.needs_reauth ? (
+                  "Reconnect"
+                ) : authStatus?.configured === false ? (
+                  "Setup Needed"
+                ) : (
+                  "Disconnected"
+                )}
               </CardTitle>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              en-IN grouping verified
+            <CardContent className="truncate text-xs text-muted-foreground">
+              {authStatus?.email ?? "Authorize Gmail to sync receipts"}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription className="text-xs">
-                Detail Coverage Badges
+              <CardDescription className="flex items-center justify-between text-xs">
+                <span>Services &amp; Parsers</span>
+                <Server className="h-4 w-4 text-muted-foreground" />
               </CardDescription>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {Object.entries(DETAIL_LEVEL_META).map(([key, meta]) => (
-                  <Badge key={key} variant="outline" className={meta.className}>
-                    {meta.label}
-                  </Badge>
-                ))}
-              </div>
+              <CardTitle className="text-2xl font-bold tracking-tight">
+                {isStatusLoading ? (
+                  <Skeleton className="h-8 w-24" />
+                ) : systemStatus ? (
+                  `${systemStatus.summary.services_active_wave}/${systemStatus.summary.services_total} Active`
+                ) : (
+                  "—"
+                )}
+              </CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">
-              Bill schema &amp; detail tracking active
+              {systemStatus
+                ? `${systemStatus.summary.services_parsers_ready} parsers ready · ${systemStatus.summary.services_coming_soon} Wave 2 soon`
+                : "Backend status unavailable"}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription className="flex items-center justify-between text-xs">
+                <span>Platform Features</span>
+                <Activity className="h-4 w-4 text-muted-foreground" />
+              </CardDescription>
+              <CardTitle className="text-2xl font-bold tracking-tight">
+                {isStatusLoading ? (
+                  <Skeleton className="h-8 w-24" />
+                ) : systemStatus ? (
+                  `${systemStatus.summary.features_live}/${systemStatus.summary.features_total} Live`
+                ) : (
+                  "—"
+                )}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="text-xs text-muted-foreground">
+              {systemStatus
+                ? `${systemStatus.summary.features_partial} in progress · ${systemStatus.summary.features_planned} planned`
+                : "Backend status unavailable"}
             </CardContent>
           </Card>
         </div>
@@ -114,31 +159,160 @@ export default function HomePage() {
         {/* Gmail OAuth Connection Card */}
         <GmailConnectionCard compact />
 
+        {/* Live Verticals Status (from GET /api/status) */}
+        <Card>
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-muted-foreground" />
+                <span>Live Verticals &amp; Coverage Status</span>
+              </CardTitle>
+              <CardDescription>
+                Real-time status, provider readiness, and MongoDB bill totals
+                fetched from <code className="font-mono text-xs">GET /api/status</code>
+              </CardDescription>
+            </div>
+            <Button asChild variant="outline" size="sm" className="gap-1.5">
+              <Link href="/status">
+                <span>Full System Status</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          </CardHeader>
+          <Separator />
+          <CardContent className="space-y-4 pt-4">
+            {statusError ? (
+              <p className="text-sm text-destructive">
+                Could not load live verticals status from backend.
+              </p>
+            ) : (
+              <>
+                <LiveVerticalsGrid
+                  verticals={systemStatus?.verticals}
+                  isLoading={isStatusLoading}
+                  compact
+                />
+                {systemStatus && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground">
+                    <span>Live bill detail coverage:</span>
+                    {systemStatus.detail_levels.map((level) => {
+                      const meta = DETAIL_LEVEL_META[level.id];
+                      return (
+                        <Badge
+                          key={level.id}
+                          variant="outline"
+                          className={meta?.className}
+                        >
+                          {level.label}:{" "}
+                          {level.bill_count === null ? "—" : level.bill_count}
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Live Services & Platform Features Snapshot */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div>
+                <CardTitle>Services Rollout &amp; Parsers</CardTitle>
+                <CardDescription>
+                  Live service catalog and parser availability
+                </CardDescription>
+              </div>
+              <Button asChild variant="ghost" size="sm">
+                <Link href="/status">Inspect →</Link>
+              </Button>
+            </CardHeader>
+            <Separator />
+            <CardContent className="pt-4">
+              <LiveServicesGrid
+                services={systemStatus?.services}
+                isLoading={isStatusLoading}
+                compact
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div>
+                <CardTitle>Features &amp; Capabilities</CardTitle>
+                <CardDescription>
+                  Live route &amp; module status across the full roadmap
+                </CardDescription>
+              </div>
+              <Button asChild variant="ghost" size="sm">
+                <Link href="/status">View All →</Link>
+              </Button>
+            </CardHeader>
+            <Separator />
+            <CardContent className="pt-4">
+              {isStatusLoading ? (
+                <div className="space-y-2.5">
+                  {Array.from({ length: 6 }).map((_, idx) => (
+                    <Skeleton key={idx} className="h-10 w-full rounded-lg" />
+                  ))}
+                </div>
+              ) : systemStatus ? (
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                  {systemStatus.features.map((feat) => (
+                    <div
+                      key={feat.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {feat.name}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {feat.target_pr} · {feat.summary}
+                        </p>
+                      </div>
+                      <FeatureStatusBadge status={feat.status} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Feature status unavailable.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
         {/* Backend Health Verification Card */}
         <Card>
           <CardHeader className="flex flex-row items-start justify-between gap-4">
             <div>
               <CardTitle>System Health Check</CardTitle>
               <CardDescription>
-                Live check against <code className="font-mono text-xs">GET /api/health</code>
+                Live check against <code className="font-mono text-xs">GET /api/health</code> and{" "}
+                <code className="font-mono text-xs">GET /api/status</code>
               </CardDescription>
             </div>
             <Button
               size="sm"
-              onClick={() => void mutate()}
-              disabled={isValidating}
+              onClick={handleRefreshAll}
+              disabled={isValidating || isStatusValidating}
             >
-              {isValidating ? "Checking…" : "Re-check Health"}
+              {isValidating || isStatusValidating ? "Checking…" : "Re-check All"}
             </Button>
           </CardHeader>
           <Separator />
           <CardContent className="pt-4">
-            {isLoading ? (
+            {isHealthLoading ? (
               <div className="space-y-2">
                 <Skeleton className="h-5 w-64" />
                 <Skeleton className="h-4 w-48" />
               </div>
-            ) : error ? (
+            ) : healthError ? (
               <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50/70 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
                 <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
                 <div>
@@ -148,7 +322,7 @@ export default function HomePage() {
                     <code className="font-mono">
                       uvicorn app.main:app --reload
                     </code>{" "}
-                    on {API_BASE_URL} and click Re-check Health.
+                    on {API_BASE_URL} and click Re-check All.
                   </p>
                 </div>
               </div>
@@ -173,40 +347,12 @@ export default function HomePage() {
                     FastAPI is running, but MongoDB is disconnected
                   </p>
                   <p className="mt-1 text-xs opacity-90">
-                    Start your MongoDB service and click Re-check Health — the
+                    Start your MongoDB service and click Re-check All — the
                     backend will reconnect automatically.
                   </p>
                 </div>
               </div>
             )}
-          </CardContent>
-        </Card>
-
-        {/* Design Palette Preview */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Vertical Palette Tokens</CardTitle>
-            <CardDescription>
-              Configured from <code className="font-mono text-xs">.agents/design/color-system.md</code>
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-              {verticals.map((vertical) => (
-                <div
-                  key={vertical.id}
-                  className="flex items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2.5"
-                >
-                  <span
-                    className="h-3 w-3 shrink-0 rounded-full"
-                    style={{ backgroundColor: vertical.color }}
-                  />
-                  <span className="truncate text-xs font-medium">
-                    {vertical.label}
-                  </span>
-                </div>
-              ))}
-            </div>
           </CardContent>
         </Card>
       </div>
