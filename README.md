@@ -38,10 +38,11 @@ pip install -r requirements-dev.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-Verify health endpoint:
+Verify health and live status endpoints:
 
 ```powershell
 curl http://localhost:8000/api/health
+curl http://localhost:8000/api/status
 ```
 
 Run backend tests:
