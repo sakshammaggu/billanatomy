@@ -18,6 +18,8 @@ export type ServiceName =
   | "bookmyshow"
   | "other";
 
+export type ServiceStatus = "active" | "coming_soon";
+
 export type DetailLevel = "totals_only" | "parsed_needs_check" | "full";
 
 export type SourceType = "email" | "pdf" | "manual";
@@ -65,12 +67,14 @@ export interface Bill {
   charges: BillCharges;
   discounts: BillDiscounts;
   total_paid: number;
+  currency?: string;
   payment_method?: string | null;
   detail_level: DetailLevel;
   source_type: SourceType;
   source_email_id?: string | null;
   source_file_path?: string | null;
   raw_content_ref?: string | null;
+  metadata?: Record<string, unknown>;
   user_rating?: number | null;
   user_notes?: string | null;
   user_tags: string[];
