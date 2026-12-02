@@ -218,6 +218,37 @@ async def test_full_oauth_url_callback_encrypted_storage_and_status(
     assert body["needs_reauth"] is False
 
 
+async def test_legacy_root_google_callback_route_alias(
+    oauth_api_client: tuple[httpx.AsyncClient, InMemoryAsyncDatabase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /auth/google/callback alias works seamlessly for redirect URIs without /api prefix."""
+    client, _ = oauth_api_client
+    mock_transport = _make_mock_google_transport(email="alias.user@gmail.com")
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        gmail_service.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(transport=mock_transport, **kwargs),
+    )
+
+    url_resp = await client.get("/api/auth/google/url")
+    state_param = parse_qs(urlparse(url_resp.json()["auth_url"]).query)["state"][0]
+
+    cb_resp = await client.get(
+        "/auth/google/callback",
+        params={"code": "alias-code-1", "state": state_param},
+        follow_redirects=False,
+    )
+    assert cb_resp.status_code == 302
+    assert cb_resp.headers["location"] == "http://localhost:3000/auth/callback?status=success"
+
+    status_resp = await client.get("/api/auth/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["connected"] is True
+    assert status_resp.json()["email"] == "alias.user@gmail.com"
+
+
 async def test_callback_handles_user_denial_and_missing_params(
     oauth_api_client: tuple[httpx.AsyncClient, InMemoryAsyncDatabase],
 ) -> None:
