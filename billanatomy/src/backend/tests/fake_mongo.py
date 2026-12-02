@@ -332,6 +332,12 @@ class InMemoryAsyncCollection:
                 return DeleteResult({"n": 1, "ok": 1.0}, acknowledged=True)
         return DeleteResult({"n": 0, "ok": 1.0}, acknowledged=True)
 
+    async def find_one_and_delete(self, filter: dict[str, Any], **_: Any) -> dict[str, Any] | None:
+        for idx, doc in enumerate(self._docs):
+            if _matches_filter(doc, filter):
+                return copy.deepcopy(self._docs.pop(idx))
+        return None
+
 
 class _FakeAsyncClient:
     """Minimal PyMongo AsyncMongoClient stub for Beanie metadata registration."""
