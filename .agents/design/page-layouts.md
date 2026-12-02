@@ -24,8 +24,21 @@
 
 ## Sidebar
 - Full: Logo, nav items with icons+labels, dividers, sync status
-- Collapsed: Icons only, tooltips on hover
+- Subsections (active multi-service verticals): Expandable sub-list under active vertical (`All`, `<Active Service>`, `<Upcoming Service> [Soon]` disabled) with subtle left border (`ml-5 pl-2.5 border-l`)
+- Collapsed: Icons only, tooltips on hover (sub-items hidden to keep 64px rail clean; vertical page subsection bar provides full switching)
 - Mobile: Overlay slide-in on hamburger
+
+## Vertical Service Subsections (Primary Pattern)
+Each multi-provider vertical renders an in-page **Service Subsection Bar** directly under the page header so every breakpoint (desktop, collapsed rail, tablet, mobile) has direct access:
+```
+Food:   [ All Food ]  [ ● Zomato ]  [ ● Swiggy  Soon ] (disabled)
+Rides:  [ All Rides ] [ ● Uber ]    [ ● Rapido  Soon ] (disabled)
+Events: [ All Events ][ ● District ][ ● BookMyShow Soon ] (disabled)
+QC:     [ All QC ]    [ ● Blinkit ]
+```
+- Routes: `/<vertical>` (vertical aggregate) and `/<vertical>/<service>` (service-specific view).
+- Upcoming (`coming_soon`) tabs match Sidebar disabled styling: `Soon` outline badge, `aria-disabled="true"`, `cursor-not-allowed`, muted text, tooltip explaining upcoming status.
+- Direct navigation to an upcoming service URL renders a clean `ComingSoonServiceState` card with link back to the active service subsection.
 
 ## Header
 `☰ Page Title [Date Range ▾] [🔍] [🔄 Sync]`

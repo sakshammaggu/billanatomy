@@ -4,11 +4,22 @@
 ## Depends on: PR 1
 
 ## Goal
-Define all MongoDB document models using Beanie ODM for the core bill schema, sync state, and merchant normalization.
+Define all MongoDB document models using Beanie ODM (`pymongo.AsyncMongoClient`), domain enums, the canonical service rollout catalog (Wave 1 active vs Wave 2 `coming_soon`), Pydantic request/response schemas, and the Bill CRUD service layer.
 
 ---
 
-## Models to Create
+## Models & Domain Foundations to Create
+
+### 0. Domain Enums & Service Catalog (`enums.py`, `catalog.py`)
+- `Vertical` (`StrEnum`): `food`, `quick_commerce`, `rides`, `shopping`, `events`, `travel`, `subscriptions`, `other`
+- `ServiceName` (`StrEnum`): `zomato`, `swiggy`, `blinkit`, `uber`, `rapido`, `district`, `bookmyshow`, `other`
+- `ServiceStatus` (`StrEnum`): `active`, `coming_soon`
+- `DetailLevel`, `SourceType`, `SyncStatus`, `ProcessedEmailStatus` (`StrEnum`s)
+- `SERVICE_CATALOG`: Single source of truth for vertical grouping, brand color, sender addresses, rollout wave, and `active` vs `coming_soon` status:
+  - Food: `zomato` (`active`), `swiggy` (`coming_soon`)
+  - Rides: `uber` (`active`), `rapido` (`coming_soon`)
+  - Quick Commerce: `blinkit` (`active`)
+  - Events: `district` (`active`), `bookmyshow` (`coming_soon`)
 
 ### 1. `Bill` (collection: `bills`)
 ```python
@@ -27,6 +38,7 @@ class Bill(Document):
     discounts: BillDiscounts
 
     total_paid: float
+    currency: str = "INR"
     payment_method: Optional[str]
 
     detail_level: str             # "totals_only", "parsed_needs_check", "full"
@@ -35,8 +47,9 @@ class Bill(Document):
     source_email_id: Optional[str]
     source_file_path: Optional[str]
     raw_content_ref: Optional[str]
+    metadata: dict[str, Any] = {} # Ride route/distance/duration, Event venue/seats, etc.
 
-    user_rating: Optional[int]
+    user_rating: Optional[int]    # 1..5
     user_notes: Optional[str]
     user_tags: List[str] = []
     is_reviewed: bool = False
@@ -45,6 +58,8 @@ class Bill(Document):
     updated_at: datetime
     parser_version: Optional[str]
 ```
+
+> **Deduplication Indexes:** Use MongoDB `partialFilterExpression` (`{"$type": "string"}`) on `source_email_id` and `(source_service, order_ref)` rather than `sparse=True` so multiple `None` fields never trigger `DuplicateKeyError`.
 
 ### 2. `BillItem` (embedded)
 ```python
@@ -86,52 +101,66 @@ class BillDiscounts(BaseModel):
 ```python
 class SyncState(Document):
     source: str
-    last_history_id: Optional[str]
-    last_synced_at: Optional[datetime]
-    status: str                   # "idle", "syncing", "error"
+    account_email: Optional[str] = None
+    last_history_id: Optional[str] = None
+    last_synced_at: Optional[datetime] = None
+    status: SyncStatus = SyncStatus.IDLE
     total_emails_processed: int = 0
-    last_error: Optional[str]
+    current_run_total: int = 0
+    current_run_processed: int = 0
+    current_run_failed: int = 0
+    current_run_skipped: int = 0
+    last_error: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
 ```
 
 ### 6. `ProcessedEmail` (collection: `processed_emails`)
 ```python
 class ProcessedEmail(Document):
     gmail_message_id: str
-    thread_id: Optional[str]
+    thread_id: Optional[str] = None
     sender: str
-    subject: str
+    subject: str = ""
     received_at: datetime
-    status: str                   # "processed", "failed", "skipped", "pending"
-    service_detected: Optional[str]
-    bill_id: Optional[str]
-    error: Optional[str]
-    raw_snippet: Optional[str]
+    status: ProcessedEmailStatus = ProcessedEmailStatus.PENDING
+    service_detected: Optional[str] = None
+    bill_id: Optional[str] = None
+    has_pdf_attachment: bool = False
+    error: Optional[str] = None
+    raw_snippet: Optional[str] = None
     created_at: datetime
+    updated_at: datetime
 ```
 
 ### 7. `Merchant` (collection: `merchants`)
 ```python
 class Merchant(Document):
     raw_name: str
+    raw_name_normalized: str
     canonical_name: str
     service: str
     vertical: str
-    category: Optional[str]
-    location: Optional[str]
+    category: Optional[str] = None
+    location: Optional[str] = None
     created_at: datetime
+    updated_at: datetime
 ```
 
 ---
 
-## Pydantic Response Schemas
-- `BillResponse`, `BillListResponse`, `BillSummary`
-- `SyncStateResponse`
-- `AggregationResponse`
+## Pydantic Schemas & CRUD Service
+- `BillCreate`, `BillUpdate`, `BillResponse`, `BillListResponse`, `BillSummary`, `BillFilters`
+- `SyncStateResponse`, `ProcessedEmailResponse`
+- `MerchantCreate`, `MerchantResponse`
+- `AggregationResponse`, `ServiceCatalogItem`
+- `services/bill_service.py`: async CRUD (`create_bill`, `get_bill_by_id`, `list_bills`, `update_bill`, `delete_bill`) + merchant resolution helper
 
 ---
 
 ## Acceptance Criteria
-- [ ] All models defined with types and indexes
-- [ ] Beanie init includes all document models
-- [ ] Basic CRUD works (create + query a bill)
-- [ ] Schemas serialize/deserialize correctly
+- [ ] All models defined with types, validators, and indexes (`partialFilterExpression` for optional unique keys)
+- [ ] `DOCUMENT_MODELS` and Beanie init include all 4 document models
+- [ ] Service catalog encodes Wave 1 (`active`) vs Wave 2 (`coming_soon`) services
+- [ ] Basic CRUD works (create + query + update + delete a bill)
+- [ ] Schemas serialize/deserialize cleanly including `id` strings and UTC timestamps

@@ -1,8 +1,60 @@
-"""Beanie ODM document model registry."""
+"""Beanie ODM document model registry and domain model exports."""
 
 from beanie import Document
 
-# Document models will be registered here in PR 2.
-DOCUMENT_MODELS: list[type[Document]] = []
+from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem
+from app.models.catalog import (
+    SERVICE_CATALOG,
+    ServiceDefinition,
+    get_service_definition,
+    infer_vertical_for_service,
+    is_service_active,
+    list_services,
+)
+from app.models.enums import (
+    DetailLevel,
+    ProcessedEmailStatus,
+    ServiceName,
+    ServiceStatus,
+    SourceType,
+    SyncStatus,
+    Vertical,
+)
+from app.models.merchant import Merchant, MerchantFields
+from app.models.processed_email import ProcessedEmail, ProcessedEmailFields
+from app.models.sync_state import SyncState, SyncStateFields
 
-__all__ = ["DOCUMENT_MODELS"]
+DOCUMENT_MODELS: list[type[Document]] = [
+    Bill,
+    SyncState,
+    ProcessedEmail,
+    Merchant,
+]
+
+__all__ = [
+    "Bill",
+    "BillCharges",
+    "BillDiscounts",
+    "BillFields",
+    "BillItem",
+    "DOCUMENT_MODELS",
+    "DetailLevel",
+    "Merchant",
+    "MerchantFields",
+    "ProcessedEmail",
+    "ProcessedEmailFields",
+    "ProcessedEmailStatus",
+    "SERVICE_CATALOG",
+    "ServiceDefinition",
+    "ServiceName",
+    "ServiceStatus",
+    "SourceType",
+    "SyncState",
+    "SyncStateFields",
+    "SyncStatus",
+    "Vertical",
+    "get_service_definition",
+    "infer_vertical_for_service",
+    "is_service_active",
+    "list_services",
+]

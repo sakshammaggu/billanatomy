@@ -4,25 +4,26 @@
 ## Depends on: PR 9
 
 ## Goal
-Rides page: Uber + Rapido — cost/km, surge analysis, frequent routes.
+Rides vertical (`/rides`) with service subsections: **Uber** (`/rides/uber` active first) and **Rapido** (`/rides/rapido` disabled with `Soon` tag until PR 22) — cost/km, surge analysis, frequent routes.
 
 ---
 
-## Layout (matches mockup)
+## Layout & Subsections
+- Service Subsection Bar (top): `All Rides` | `Uber` (active) | `Rapido [Soon]` (disabled)
+- Sidebar Subsection (expanded under Rides): `All Rides`, `Uber`, `Rapido [Soon]`
 - KPIs: Ride spend, Rides, Cost/km, Surge extra
 - Cost per km by hour: Horizontal bar chart by time-of-day
 - Frequent routes: Top routes with avg fare
 - Ride list: Paginated history
-- Service filter: All / Uber / Rapido / Ola
 
-## Backend: `GET /api/bills/stats/rides`
-Ride-specific aggregations: cost/km, surge total, time-of-day analysis
+## Backend: `GET /api/bills/stats/rides?service=...`
+Ride-specific aggregations: cost/km, surge total, time-of-day analysis, optional `service` scoping.
 
 ---
 
 ## Acceptance Criteria
-- [ ] Rides page renders
+- [ ] `/rides` and `/rides/uber` render
+- [ ] `Rapido` subsection renders with `Soon` badge and disabled state
 - [ ] Cost/km calculated correctly
 - [ ] Surge analysis accurate
 - [ ] Time-of-day chart works
-- [ ] Service filter toggles

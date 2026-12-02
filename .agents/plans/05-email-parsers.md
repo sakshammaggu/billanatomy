@@ -4,7 +4,9 @@
 ## Depends on: PR 4
 
 ## Goal
-Implement HTML email parsers for each supported service.
+Implement the HTML email parser framework (`BaseEmailParser`, `ParserRegistry`) and Wave 1 active service parsers (**Zomato**, **Uber**, **Blinkit**, **District**) with thorough HTML fixture tests.
+
+> **Phased Rollout:** Wave 2 parsers (**Swiggy** → PR 21, **Rapido** → PR 22, **BookMyShow** → PR 23) will be built and reviewed in dedicated PRs after Wave 1 is verified end-to-end.
 
 ---
 
@@ -21,31 +23,24 @@ class BaseEmailParser(ABC):
     async def parse(self, html_content: str, subject: str, received_at: datetime) -> Optional[Bill]: ...
 
     def validate_bill(self, bill: Bill) -> bool:
-        """items + charges - discounts ≈ total (within ₹1 rounding)"""
+        """items + charges - upfront_discounts ≈ total (within ₹1 rounding)"""
 ```
 
-## Parsers to Build
+## Wave 1 Parsers to Build
 
-### 1. Zomato (`parsers/zomato.py`)
+### 1. Zomato (`parsers/zomato.py` — Food)
 Restaurant, items×qty, delivery/platform/packaging, taxes, coupon, tip, total, order ID
 
-### 2. Swiggy (`parsers/swiggy.py`)
-Restaurant, items×qty, delivery/platform, taxes, discounts, total, order ID
+### 2. Uber (`parsers/uber.py` — Rides)
+Pickup/drop, distance/duration, base fare, surge, taxes, tip, total, trip ID (stored in `bill.metadata`)
 
-### 3. Uber (`parsers/uber.py`)
-Pickup/drop, distance/duration, base fare, surge, taxes, tip, total, trip ID
-
-### 4. Rapido (`parsers/rapido.py`)
-Pickup/drop, fare breakdown, ride type, total, ride ID
-
-### 5. Blinkit (`parsers/blinkit.py`)
+### 3. Blinkit (`parsers/blinkit.py` — Quick Commerce)
 Items×qty, handling/delivery/small-cart fee, discounts, total, order ID
 
-### 6. District (`parsers/district.py`)
-Venue, event type, ticket price, convenience fee, taxes, total, booking ID
+### 4. District (`parsers/district.py` — Events)
+Venue, event type, ticket price, convenience fee, taxes, total, booking ID (stored in `bill.metadata`)
 
-### 7. BookMyShow (`parsers/bookmyshow.py`)
-Movie/event, venue/screen/seats, ticket×qty, convenience fee, taxes, total
+> **Deferred to Wave 2 PRs:** `swiggy.py` (PR 21), `rapido.py` (PR 22), `bookmyshow.py` (PR 23).
 
 ## Strategy
 - BeautifulSoup + CSS selectors per service email template

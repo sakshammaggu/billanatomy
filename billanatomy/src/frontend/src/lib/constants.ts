@@ -1,4 +1,4 @@
-import type { DetailLevel, ServiceName, Vertical } from "@/types";
+import type { DetailLevel, ServiceName, ServiceStatus, Vertical } from "@/types";
 
 export const APP_NAME = "BillAnatomy";
 export const APP_TAGLINE = "Dissect every rupee you spend";
@@ -66,6 +66,9 @@ export interface ServiceMeta {
   label: string;
   color: string;
   vertical: Vertical;
+  status: ServiceStatus;
+  rolloutWave: 1 | 2;
+  href: string;
 }
 
 export const SERVICE_META: Record<ServiceName, ServiceMeta> = {
@@ -74,50 +77,80 @@ export const SERVICE_META: Record<ServiceName, ServiceMeta> = {
     label: "Zomato",
     color: "#E23744",
     vertical: "food",
+    status: "active",
+    rolloutWave: 1,
+    href: "/food/zomato",
   },
   swiggy: {
     id: "swiggy",
     label: "Swiggy",
     color: "#FC8019",
     vertical: "food",
+    status: "coming_soon",
+    rolloutWave: 2,
+    href: "/food/swiggy",
   },
   blinkit: {
     id: "blinkit",
     label: "Blinkit",
     color: "#F7D94E",
     vertical: "quick_commerce",
+    status: "active",
+    rolloutWave: 1,
+    href: "/quick-commerce/blinkit",
   },
   uber: {
     id: "uber",
     label: "Uber",
     color: "#171717",
     vertical: "rides",
+    status: "active",
+    rolloutWave: 1,
+    href: "/rides/uber",
   },
   rapido: {
     id: "rapido",
     label: "Rapido",
     color: "#FFD700",
     vertical: "rides",
+    status: "coming_soon",
+    rolloutWave: 2,
+    href: "/rides/rapido",
   },
   district: {
     id: "district",
     label: "District",
     color: "#2563EB",
     vertical: "events",
+    status: "active",
+    rolloutWave: 1,
+    href: "/events/district",
   },
   bookmyshow: {
     id: "bookmyshow",
     label: "BookMyShow",
     color: "#C0392B",
     vertical: "events",
+    status: "coming_soon",
+    rolloutWave: 2,
+    href: "/events/bookmyshow",
   },
   other: {
     id: "other",
     label: "Other",
     color: "#A3A3A3",
     vertical: "other",
+    status: "active",
+    rolloutWave: 1,
+    href: "/other",
   },
 };
+
+export function getServicesForVertical(vertical: Vertical): ServiceMeta[] {
+  return Object.values(SERVICE_META).filter(
+    (service) => service.vertical === vertical
+  );
+}
 
 export const FEE_TYPE_COLORS = {
   delivery: "#92400E",
