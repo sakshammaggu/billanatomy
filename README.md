@@ -22,6 +22,8 @@ Copy `.env.example` to `.env` at the repository root and configure your values:
 - `BILLANATOMY_FRONTEND_URI` (default: `http://localhost:3000`)
 - `BILLANATOMY_BACKEND_URI` (default: `http://localhost:8000`)
 - `NEXT_PUBLIC_API_URL` (default: `http://localhost:8000`)
+- `BILLANATOMY_GOOGLE_CLIENT_ID`, `BILLANATOMY_GOOGLE_CLIENT_SECRET`, `BILLANATOMY_GOOGLE_REDIRECT_URI` (Google OAuth2 credentials for Gmail connection)
+- `BILLANATOMY_TOKEN_ENCRYPTION_KEY`, `BILLANATOMY_JWT_SECRET` (required in staging/production; optional in local development)
 
 ### 2. Configure MongoDB
 
