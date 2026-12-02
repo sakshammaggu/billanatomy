@@ -5,11 +5,15 @@ from beanie import Document
 from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem
 from app.models.catalog import (
     SERVICE_CATALOG,
+    VERTICAL_CATALOG,
     ServiceDefinition,
+    VerticalDefinition,
     get_service_definition,
+    get_vertical_definition,
     infer_vertical_for_service,
     is_service_active,
     list_services,
+    list_verticals,
 )
 from app.models.enums import (
     DetailLevel,
@@ -58,9 +62,13 @@ __all__ = [
     "SyncState",
     "SyncStateFields",
     "SyncStatus",
+    "VERTICAL_CATALOG",
     "Vertical",
+    "VerticalDefinition",
     "get_service_definition",
+    "get_vertical_definition",
     "infer_vertical_for_service",
     "is_service_active",
     "list_services",
+    "list_verticals",
 ]

@@ -25,6 +25,16 @@ from app.schemas.bill import (
 )
 from app.schemas.health import HealthResponse
 from app.schemas.merchant import MerchantCreate, MerchantResponse
+from app.schemas.status import (
+    DatabaseCollectionStats,
+    DetailLevelStatus,
+    FeatureLiveStatus,
+    InfrastructureComponentStatus,
+    ServiceLiveStatus,
+    StatusSummaryCounts,
+    SystemStatusResponse,
+    VerticalLiveStatus,
+)
 from app.schemas.sync import ProcessedEmailResponse, SyncStateResponse
 
 __all__ = [
@@ -37,17 +47,25 @@ __all__ = [
     "BillResponse",
     "BillSummary",
     "BillUpdate",
+    "DatabaseCollectionStats",
     "DetailCoverageSummary",
+    "DetailLevelStatus",
+    "FeatureLiveStatus",
     "FeeBreakdownItem",
     "GoogleAuthUrlResponse",
     "GoogleCodeExchangeRequest",
     "HealthResponse",
+    "InfrastructureComponentStatus",
     "MerchantCreate",
     "MerchantResponse",
     "ProcessedEmailResponse",
     "ServiceCatalogItem",
+    "ServiceLiveStatus",
     "ServiceSpendBucket",
+    "StatusSummaryCounts",
     "SyncStateResponse",
+    "SystemStatusResponse",
     "VerticalCatalogResponse",
+    "VerticalLiveStatus",
     "VerticalSpendBucket",
 ]

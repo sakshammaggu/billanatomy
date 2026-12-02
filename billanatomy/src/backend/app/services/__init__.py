@@ -28,6 +28,7 @@ from app.services.gmail import (
     get_auth_status,
     get_valid_credentials,
 )
+from app.services.status_service import get_system_status
 
 __all__ = [
     "BillSortField",
@@ -48,6 +49,7 @@ __all__ = [
     "disconnect_google_oauth",
     "get_auth_status",
     "get_bill_by_id",
+    "get_system_status",
     "get_valid_credentials",
     "list_bills",
     "parse_object_id",
