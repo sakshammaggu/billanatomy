@@ -2,8 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from cryptography.fernet import Fernet
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -39,8 +40,65 @@ class Settings(BaseSettings):
     google_auth_uri: str = "https://accounts.google.com/o/oauth2/auth"
     google_token_uri: str = "https://oauth2.googleapis.com/token"
     google_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
+    google_oauth_scopes: list[str] = Field(
+        default_factory=lambda: ["https://www.googleapis.com/auth/gmail.readonly"]
+    )
+    oauth_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
 
     jwt_secret: SecretStr = SecretStr("")
+    token_encryption_key: SecretStr = SecretStr("")
+
+    @field_validator("token_encryption_key")
+    @classmethod
+    def validate_token_encryption_key(cls, value: SecretStr) -> SecretStr:
+        """Validate Fernet key format whenever an explicit encryption key is provided."""
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return SecretStr("")
+        try:
+            Fernet(raw.encode("utf-8"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "BILLANATOMY_TOKEN_ENCRYPTION_KEY must be a valid 32-byte URL-safe base64 Fernet key"
+            ) from exc
+        return SecretStr(raw)
+
+    @field_validator("google_redirect_uri")
+    @classmethod
+    def validate_google_redirect_uri(cls, value: str) -> str:
+        """Trim surrounding whitespace while preserving exact URI path characters."""
+        return value.strip()
+
+    @field_validator("google_oauth_scopes")
+    @classmethod
+    def validate_google_oauth_scopes(cls, value: list[str]) -> list[str]:
+        """Ensure at least one non-blank OAuth scope is configured."""
+        cleaned = [scope.strip() for scope in value if scope.strip()]
+        if not cleaned:
+            raise ValueError("BILLANATOMY_GOOGLE_OAUTH_SCOPES cannot be empty")
+        return cleaned
+
+    @property
+    def is_google_oauth_configured(self) -> bool:
+        """Return whether required Google OAuth client settings are populated."""
+        return bool(
+            self.google_client_id.strip()
+            and self.google_client_secret.get_secret_value().strip()
+            and self.google_redirect_uri.strip()
+        )
+
+    @property
+    def google_client_config(self) -> dict[str, Any]:
+        """Return Google OAuth2 'web' client configuration mapping for Flow creation."""
+        return {
+            "web": {
+                "client_id": self.google_client_id.strip(),
+                "client_secret": self.google_client_secret.get_secret_value().strip(),
+                "auth_uri": self.google_auth_uri.strip(),
+                "token_uri": self.google_token_uri.strip(),
+                "redirect_uris": [self.google_redirect_uri.strip()],
+            }
+        }
 
     @field_validator("mongodb_uri")
     @classmethod

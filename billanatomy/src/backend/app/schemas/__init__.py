@@ -9,6 +9,12 @@ from app.schemas.aggregation import (
     VerticalCatalogResponse,
     VerticalSpendBucket,
 )
+from app.schemas.auth import (
+    AuthDisconnectResponse,
+    AuthStatusResponse,
+    GoogleAuthUrlResponse,
+    GoogleCodeExchangeRequest,
+)
 from app.schemas.bill import (
     BillCreate,
     BillFilters,
@@ -23,6 +29,8 @@ from app.schemas.sync import ProcessedEmailResponse, SyncStateResponse
 
 __all__ = [
     "AggregationResponse",
+    "AuthDisconnectResponse",
+    "AuthStatusResponse",
     "BillCreate",
     "BillFilters",
     "BillListResponse",
@@ -31,6 +39,8 @@ __all__ = [
     "BillUpdate",
     "DetailCoverageSummary",
     "FeeBreakdownItem",
+    "GoogleAuthUrlResponse",
+    "GoogleCodeExchangeRequest",
     "HealthResponse",
     "MerchantCreate",
     "MerchantResponse",

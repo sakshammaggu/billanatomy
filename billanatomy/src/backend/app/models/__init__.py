@@ -21,6 +21,7 @@ from app.models.enums import (
     Vertical,
 )
 from app.models.merchant import Merchant, MerchantFields
+from app.models.oauth import OAuthCredential, OAuthCredentialFields, OAuthState
 from app.models.processed_email import ProcessedEmail, ProcessedEmailFields
 from app.models.sync_state import SyncState, SyncStateFields
 
@@ -29,6 +30,8 @@ DOCUMENT_MODELS: list[type[Document]] = [
     SyncState,
     ProcessedEmail,
     Merchant,
+    OAuthCredential,
+    OAuthState,
 ]
 
 __all__ = [
@@ -41,6 +44,9 @@ __all__ = [
     "DetailLevel",
     "Merchant",
     "MerchantFields",
+    "OAuthCredential",
+    "OAuthCredentialFields",
+    "OAuthState",
     "ProcessedEmail",
     "ProcessedEmailFields",
     "ProcessedEmailStatus",
