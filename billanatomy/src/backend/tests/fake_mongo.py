@@ -338,6 +338,63 @@ class InMemoryAsyncCollection:
                 return copy.deepcopy(self._docs.pop(idx))
         return None
 
+    async def aggregate(
+        self, pipeline: list[dict[str, Any]], **_: Any
+    ) -> InMemoryAsyncCursor:
+        rows = [copy.deepcopy(doc) for doc in self._docs]
+        for stage in pipeline:
+            if "$match" in stage:
+                rows = [doc for doc in rows if _matches_filter(doc, stage["$match"])]
+            elif "$group" in stage:
+                spec = stage["$group"]
+                id_expr = spec.get("_id")
+                groups: dict[Any, list[dict[str, Any]]] = {}
+
+                def _resolve_field(doc: dict[str, Any], expr: Any) -> Any:
+                    if isinstance(expr, str) and expr.startswith("$"):
+                        vals = _extract_values(doc, expr[1:])
+                        return vals[0] if vals else None
+                    if isinstance(expr, dict):
+                        return tuple((k, _resolve_field(doc, v)) for k, v in expr.items())
+                    return expr
+
+                def _materialize_id(raw_key: Any) -> Any:
+                    if isinstance(id_expr, dict) and isinstance(raw_key, tuple):
+                        return dict(raw_key)
+                    return raw_key
+
+                for doc in rows:
+                    key = _resolve_field(doc, id_expr)
+                    groups.setdefault(key, []).append(doc)
+
+                grouped_rows: list[dict[str, Any]] = []
+                for key, group_docs in groups.items():
+                    out: dict[str, Any] = {"_id": _materialize_id(key)}
+                    for field, agg in spec.items():
+                        if field == "_id":
+                            continue
+                        if "$sum" in agg:
+                            target = agg["$sum"]
+                            if isinstance(target, (int, float)):
+                                out[field] = sum(target for _ in group_docs)
+                            else:
+                                out[field] = sum(
+                                    float(_resolve_field(d, target) or 0) for d in group_docs
+                                )
+                        elif "$max" in agg:
+                            target = agg["$max"]
+                            vals = [
+                                _resolve_field(d, target)
+                                for d in group_docs
+                                if _resolve_field(d, target) is not None
+                            ]
+                            out[field] = max(vals) if vals else None
+                    grouped_rows.append(out)
+                rows = grouped_rows
+            else:
+                raise NotImplementedError(f"Unsupported fake Mongo pipeline stage: {list(stage.keys())}")
+        return InMemoryAsyncCursor(rows)
+
 
 class _FakeAsyncClient:
     """Minimal PyMongo AsyncMongoClient stub for Beanie metadata registration."""
