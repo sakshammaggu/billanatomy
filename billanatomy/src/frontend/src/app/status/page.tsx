@@ -143,7 +143,7 @@ export default function SystemStatusPage() {
         </Card>
 
         {/* Summary KPI Strip */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <Card>
             <CardHeader className="pb-2">
               <CardDescription className="flex items-center justify-between text-xs">
@@ -264,10 +264,12 @@ export default function SystemStatusPage() {
                   {status.infrastructure.map((item) => (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-border bg-background p-4"
+                      className="min-w-0 rounded-xl border border-border bg-background p-4"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-sm font-semibold">{item.name}</p>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <p className="min-w-0 flex-1 text-sm font-semibold">
+                          {item.name}
+                        </p>
                         <InfraStatusBadge status={item.status} />
                       </div>
                       <p className="mt-1.5 text-xs text-muted-foreground">
@@ -277,7 +279,7 @@ export default function SystemStatusPage() {
                   ))}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-7">
                   {(
                     [
                       ["bills", status.database_collections.bills],

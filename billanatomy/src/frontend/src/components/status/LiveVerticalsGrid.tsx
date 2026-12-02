@@ -16,9 +16,12 @@ export function LiveVerticalsGrid({
   isLoading = false,
   compact = false,
 }: LiveVerticalsGridProps) {
+  const gridClass =
+    "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+
   if (isLoading) {
     return (
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={gridClass}>
         {Array.from({ length: 8 }).map((_, idx) => (
           <Skeleton key={idx} className="h-28 w-full rounded-xl" />
         ))}
@@ -35,15 +38,15 @@ export function LiveVerticalsGrid({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className={gridClass}>
       {verticals.map((vertical) => (
         <div
           key={vertical.id}
-          className="flex flex-col justify-between rounded-xl border border-border bg-background p-4"
+          className="flex min-w-0 flex-col justify-between rounded-xl border border-border bg-background p-4"
         >
           <div className="space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span
                   className="h-3 w-3 shrink-0 rounded-full"
                   style={{ backgroundColor: vertical.color }}
@@ -65,7 +68,7 @@ export function LiveVerticalsGrid({
           <div className="mt-3 space-y-1.5 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
             <div className="flex items-center justify-between gap-2">
               <span>Bills / Spend</span>
-              <span className="font-medium text-foreground">
+              <span className="font-medium whitespace-nowrap text-foreground">
                 {vertical.bill_count === null
                   ? "DB offline"
                   : `${vertical.bill_count} · ${formatINR(vertical.total_spend ?? 0)}`}
@@ -73,14 +76,14 @@ export function LiveVerticalsGrid({
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>Parsers</span>
-              <span>
+              <span className="whitespace-nowrap">
                 {vertical.parsers_ready}/{vertical.total_catalog_services} ready
               </span>
             </div>
             {!compact && (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <span>Providers</span>
+                  <span className="shrink-0">Providers</span>
                   <span className="truncate text-right">
                     {vertical.active_services.length > 0
                       ? vertical.active_services.join(", ")
@@ -89,7 +92,7 @@ export function LiveVerticalsGrid({
                 </div>
                 {vertical.upcoming_services.length > 0 && (
                   <div className="flex items-center justify-between gap-2">
-                    <span>Upcoming</span>
+                    <span className="shrink-0">Upcoming</span>
                     <span className="truncate text-right">
                       {vertical.upcoming_services.join(", ")}
                     </span>

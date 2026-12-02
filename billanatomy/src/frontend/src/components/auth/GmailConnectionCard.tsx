@@ -99,12 +99,12 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
+      <CardHeader className="flex flex-row items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40">
             <GoogleBrandMark className="h-5 w-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle>Gmail Receipt Source</CardTitle>
               {renderStatusBadge()}
@@ -203,10 +203,10 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
         ) : authStatus.connected ? (
           <div className="space-y-4">
             <div className="flex flex-col gap-4 rounded-lg border border-emerald-200/80 bg-emerald-50/50 p-4 dark:border-emerald-900/70 dark:bg-emerald-950/20 sm:flex-row sm:items-center sm:justify-between">
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                  <Mail className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>{authStatus.email}</span>
+                  <Mail className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span className="truncate">{authStatus.email}</span>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   Last synced:{" "}

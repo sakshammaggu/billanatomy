@@ -67,30 +67,30 @@ export function Header({ title, subtitle, onOpenMobileMenu }: HeaderProps) {
   };
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-card/80 sm:px-6">
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-border bg-card/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-card/80 sm:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         <Button
           variant="ghost"
           size="icon"
-          className="md:hidden"
+          className="shrink-0 md:hidden"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
         >
           <Menu className="h-5 w-5" />
         </Button>
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+        <div className="min-w-0">
+          <h1 className="truncate text-lg font-semibold tracking-tight text-foreground sm:text-xl">
             {title}
           </h1>
           {subtitle && (
-            <p className="hidden text-xs text-muted-foreground sm:block">
+            <p className="hidden truncate text-xs text-muted-foreground sm:block">
               {subtitle}
             </p>
           )}
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         {renderStatusBadge()}
 
         <Button

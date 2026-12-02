@@ -111,15 +111,15 @@ export function LiveFeaturesMatrix({
           {filtered.map((feat) => (
             <div
               key={feat.id}
-              className="flex flex-col justify-between rounded-xl border border-border bg-background p-4"
+              className="flex min-w-0 flex-col justify-between rounded-xl border border-border bg-background p-4"
             >
               <div className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold text-foreground">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-foreground">
                       {feat.name}
                     </p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="truncate text-xs text-muted-foreground">
                       {feat.category} · {feat.target_pr}
                     </p>
                   </div>
@@ -136,7 +136,7 @@ export function LiveFeaturesMatrix({
                     <Badge
                       key={check}
                       variant="secondary"
-                      className="h-auto py-0.5 font-mono text-[10px] font-normal"
+                      className="h-auto max-w-full whitespace-normal break-all py-0.5 font-mono text-[10px] font-normal"
                     >
                       {check}
                     </Badge>

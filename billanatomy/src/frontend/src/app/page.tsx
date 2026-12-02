@@ -58,7 +58,7 @@ export default function HomePage() {
     >
       <div className="space-y-6">
         {/* Top Live Status KPI Strip */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <Card>
             <CardHeader className="pb-2">
               <CardDescription className="flex items-center justify-between text-xs">
@@ -216,16 +216,16 @@ export default function HomePage() {
         </Card>
 
         {/* Live Services & Platform Features Snapshot */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <Card>
-            <CardHeader className="flex flex-row items-start justify-between gap-4">
-              <div>
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <Card className="min-w-0">
+            <CardHeader className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
                 <CardTitle>Services Rollout &amp; Parsers</CardTitle>
                 <CardDescription>
                   Live service catalog and parser availability
                 </CardDescription>
               </div>
-              <Button asChild variant="ghost" size="sm">
+              <Button asChild variant="ghost" size="sm" className="shrink-0">
                 <Link href="/status">Inspect →</Link>
               </Button>
             </CardHeader>
@@ -239,15 +239,15 @@ export default function HomePage() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="flex flex-row items-start justify-between gap-4">
-              <div>
+          <Card className="min-w-0">
+            <CardHeader className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
                 <CardTitle>Features &amp; Capabilities</CardTitle>
                 <CardDescription>
                   Live route &amp; module status across the full roadmap
                 </CardDescription>
               </div>
-              <Button asChild variant="ghost" size="sm">
+              <Button asChild variant="ghost" size="sm" className="shrink-0">
                 <Link href="/status">View All →</Link>
               </Button>
             </CardHeader>
@@ -260,13 +260,13 @@ export default function HomePage() {
                   ))}
                 </div>
               ) : systemStatus ? (
-                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
                   {systemStatus.features.map((feat) => (
                     <div
                       key={feat.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-foreground">
                           {feat.name}
                         </p>
