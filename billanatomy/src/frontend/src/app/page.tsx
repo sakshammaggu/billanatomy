@@ -2,6 +2,7 @@
 
 import { CheckCircle2, AlertTriangle, XCircle, Database, Server, Layers } from "lucide-react";
 
+import { GmailConnectionCard } from "@/components/auth";
 import { AppShell } from "@/components/layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ export default function HomePage() {
   return (
     <AppShell
       title="Overview"
-      subtitle="PR 1 · Project Scaffold & Health Verification"
+      subtitle="System health and Gmail source connection"
     >
       <div className="space-y-6">
         {/* Top KPI-style scaffold status strip */}
@@ -105,10 +106,13 @@ export default function HomePage() {
               </div>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">
-              Ready for bill schema (PR 2)
+              Bill schema &amp; detail tracking active
             </CardContent>
           </Card>
         </div>
+
+        {/* Gmail OAuth Connection Card */}
+        <GmailConnectionCard compact />
 
         {/* Backend Health Verification Card */}
         <Card>

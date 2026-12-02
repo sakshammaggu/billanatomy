@@ -205,5 +205,5 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Travel", href: "/travel", icon: "travel", section: "primary" },
   { label: "Hidden Costs", href: "/hidden-costs", icon: "hidden_costs", section: "analytics" },
   { label: "Insights", href: "/insights", icon: "insights", section: "analytics" },
-  { label: "Settings", href: "/settings", icon: "settings", section: "system" },
+  { label: "Settings", href: "/settings", icon: "settings", section: "system", readyInScaffold: true },
 ];

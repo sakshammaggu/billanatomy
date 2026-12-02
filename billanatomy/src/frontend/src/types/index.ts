@@ -98,3 +98,25 @@ export interface HealthStatus {
   db: "connected" | "disconnected";
   version: string;
 }
+
+export interface AuthStatus {
+  connected: boolean;
+  email: string | null;
+  last_synced: string | null;
+  sync_status: "idle" | "syncing" | "error";
+  needs_reauth: boolean;
+  scopes: string[];
+  connected_at: string | null;
+  configured: boolean;
+}
+
+export interface GoogleAuthUrlResponse {
+  auth_url: string;
+  expires_in: number;
+}
+
+export interface AuthDisconnectResponse {
+  disconnected: boolean;
+  revoked: boolean;
+  message: string;
+}
