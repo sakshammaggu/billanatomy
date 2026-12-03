@@ -12,6 +12,8 @@ from app.schemas.sync import (
     ProcessedEmailDetailResponse,
     ProcessedEmailListResponse,
     ProcessedEmailResponse,
+    SyncReparseRequest,
+    SyncReparseResponse,
     SyncStatusOverviewResponse,
     SyncTriggerRequest,
     SyncTriggerResponse,
@@ -28,6 +30,7 @@ from app.services.sync_engine import (
     get_processed_email_by_id,
     get_sync_status,
     list_processed_emails,
+    reparse_stored_emails,
     run_sync,
 )
 from app.utils.crypto import EncryptionConfigurationError
@@ -155,3 +158,29 @@ async def sync_email_detail(
             detail="Processed email record not found.",
         )
     return ProcessedEmailDetailResponse.from_processed_email_detail(record)
+
+
+@router.post(
+    "/reparse",
+    response_model=SyncReparseResponse,
+    summary="Re-run registered parsers over stored pending emails",
+)
+async def reparse_emails(
+    payload: SyncReparseRequest = Body(default_factory=SyncReparseRequest),
+    settings: Settings = Depends(get_settings),
+    manager: DatabaseManager = Depends(get_db_manager),
+) -> SyncReparseResponse:
+    """Re-parse stored pending (and optionally failed/skipped) emails without calling Gmail."""
+    await require_db_ready(settings, manager)
+    try:
+        return await reparse_stored_emails(
+            service=payload.service,
+            include_failed=payload.include_failed,
+            include_skipped=payload.include_skipped,
+            limit=payload.limit,
+        )
+    except SyncAlreadyRunningError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
