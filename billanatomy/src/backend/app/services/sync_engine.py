@@ -1,0 +1,953 @@
+"""Email sync orchestrator fetching Gmail receipts, classifying senders, and storing raw payloads."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime
+import logging
+from typing import Any, Literal
+
+from beanie import PydanticObjectId, SortDirection
+from googleapiclient.discovery import Resource
+from pymongo.errors import DuplicateKeyError
+
+from app.config import Settings, get_settings
+from app.models.bill import Bill
+from app.models.common import ensure_utc, utc_now
+from app.models.enums import ProcessedEmailStatus, SourceType, SyncStatus
+from app.models.oauth import OAuthCredential
+from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
+from app.models.sync_state import SyncState
+from app.parsers.registry import (
+    SenderClassification,
+    build_gmail_sender_query,
+    classify_email as registry_classify_email,
+    get_active_catalog_services,
+    get_known_senders,
+    get_parser,
+)
+from app.schemas.sync import (
+    ProcessedEmailCounts,
+    SyncRunSummary,
+    SyncStateResponse,
+    SyncStatusOverviewResponse,
+    SyncTriggerResponse,
+)
+from app.services.bill_service import parse_object_id, resolve_canonical_merchant
+from app.services.gmail import (
+    GMAIL_SYNC_SOURCE,
+    GOOGLE_GMAIL_PROVIDER,
+    ExtractedAttachment,
+    GmailHistoryExpiredError,
+    GmailMessageNotFoundError,
+    GmailNotConnectedError,
+    ParsedEmailHeaders,
+    build_gmail_service,
+    extract_attachments,
+    extract_html_body,
+    extract_text_body,
+    fetch_emails_initial,
+    fetch_emails_since,
+    get_auth_status,
+    get_email_content,
+    parse_email_headers,
+)
+
+logger = logging.getLogger(__name__)
+
+_MAX_RAW_HTML_CHARS = 1_900_000
+_MAX_RAW_TEXT_CHARS = 450_000
+_MAX_SNIPPET_CHARS = 950
+
+_sync_lock: asyncio.Lock | None = None
+_sync_lock_loop: asyncio.AbstractEventLoop | None = None
+_active_sync_tasks: dict[str, asyncio.Task[Any]] = {}
+
+
+class SyncEngineError(Exception):
+    """Base error raised by the Gmail sync orchestrator."""
+
+
+class SyncAlreadyRunningError(SyncEngineError):
+    """Raised when a sync run is requested while another sync is actively running."""
+
+
+class SyncNotConfiguredError(SyncEngineError):
+    """Raised when Gmail is disconnected or requires reconnection before syncing."""
+
+
+@dataclass(frozen=True, slots=True)
+class _MessageProcessResult:
+    """Structured outcome for processing a single Gmail message."""
+
+    outcome: Literal["processed", "skipped", "failed"]
+    is_pending_parse: bool = False
+    bill_created: bool = False
+    was_previously_counted: bool = False
+    already_synced_skipped: bool = False
+
+
+def _get_sync_lock() -> asyncio.Lock:
+    """Bind the sync mutual-exclusion lock lazily to the active event loop."""
+    global _sync_lock, _sync_lock_loop
+    loop = asyncio.get_running_loop()
+    if _sync_lock is None or _sync_lock_loop is not loop:
+        _sync_lock = asyncio.Lock()
+        _sync_lock_loop = loop
+    return _sync_lock
+
+
+def classify_email(
+    sender: str,
+    subject: str = "",
+    *,
+    active_only: bool = True,
+    has_pdf: bool = False,
+) -> SenderClassification | None:
+    """Classify an email sender/subject using SERVICE_CATALOG via the parser registry."""
+    return registry_classify_email(
+        sender,
+        subject,
+        active_only=active_only,
+        has_pdf=has_pdf,
+    )
+
+
+def _truncate_text(value: str | None, max_chars: int) -> str | None:
+    """Clamp large extracted email text cleanly within MongoDB field limits."""
+    if value is None:
+        return None
+    if len(value) <= max_chars:
+        return value
+    return value[:max_chars]
+
+
+def _to_attachment_meta(item: ExtractedAttachment) -> EmailAttachmentMeta:
+    """Convert an ExtractedAttachment payload into persistent metadata."""
+    return EmailAttachmentMeta(
+        attachment_id=item.attachment_id,
+        filename=item.filename,
+        mime_type=item.mime_type,
+        size_bytes=item.size_bytes,
+        is_pdf=item.is_pdf,
+        sha256=item.sha256,
+    )
+
+
+def _is_stale_sync_lock(sync_state: SyncState, settings: Settings) -> bool:
+    """Return True when a `syncing` SyncState record exceeded the stale lock timeout."""
+    if sync_state.status != SyncStatus.SYNCING:
+        return False
+    age_seconds = (utc_now() - ensure_utc(sync_state.updated_at)).total_seconds()
+    return age_seconds >= settings.sync_stale_lock_seconds
+
+
+async def _acquire_sync_slot(
+    *,
+    account_email: str,
+    settings: Settings,
+) -> SyncState:
+    """Atomically transition Gmail SyncState to SYNCING or raise SyncAlreadyRunningError."""
+    async with _get_sync_lock():
+        active_task = _active_sync_tasks.get(GMAIL_SYNC_SOURCE)
+        if active_task is not None and not active_task.done():
+            raise SyncAlreadyRunningError("A Gmail sync is already running.")
+
+        sync_state = await SyncState.find_one(SyncState.source == GMAIL_SYNC_SOURCE)
+        if sync_state is None:
+            sync_state = SyncState(
+                source=GMAIL_SYNC_SOURCE,
+                account_email=account_email,
+                status=SyncStatus.SYNCING,
+            )
+            await sync_state.insert()
+            return sync_state
+
+        if sync_state.status == SyncStatus.SYNCING and not _is_stale_sync_lock(
+            sync_state, settings
+        ):
+            raise SyncAlreadyRunningError("A Gmail sync is already running.")
+
+        if sync_state.status == SyncStatus.SYNCING:
+            logger.warning(
+                "Reclaiming stale Gmail sync lock last updated at %s",
+                sync_state.updated_at,
+            )
+
+        sync_state.account_email = account_email
+        sync_state.status = SyncStatus.SYNCING
+        sync_state.current_run_total = 0
+        sync_state.current_run_processed = 0
+        sync_state.current_run_failed = 0
+        sync_state.current_run_skipped = 0
+        sync_state.last_error = None
+        await sync_state.save()
+        return sync_state
+
+
+async def _upsert_processed_email(
+    existing: ProcessedEmail | None,
+    *,
+    gmail_message_id: str,
+    thread_id: str | None,
+    history_id: str | None,
+    sender: str,
+    subject: str,
+    received_at: datetime,
+    status: ProcessedEmailStatus,
+    service_detected: str | None = None,
+    bill_id: str | None = None,
+    has_pdf_attachment: bool = False,
+    attachments: list[EmailAttachmentMeta] | None = None,
+    error: str | None = None,
+    raw_snippet: str | None = None,
+    raw_html: str | None = None,
+    raw_text: str | None = None,
+) -> ProcessedEmail:
+    """Create or update a ProcessedEmail audit record idempotently."""
+    target = existing or await ProcessedEmail.find_one(
+        ProcessedEmail.gmail_message_id == gmail_message_id
+    )
+    cleaned_attachments = attachments or []
+    cleaned_snippet = _truncate_text(raw_snippet, _MAX_SNIPPET_CHARS)
+    cleaned_html = _truncate_text(raw_html, _MAX_RAW_HTML_CHARS)
+    cleaned_text = _truncate_text(raw_text, _MAX_RAW_TEXT_CHARS)
+    cleaned_error = error[:1950] if error else None
+
+    if target is not None:
+        target.thread_id = thread_id
+        target.history_id = history_id
+        target.sender = sender[:320]
+        target.subject = subject[:512]
+        target.received_at = received_at
+        target.status = status
+        target.service_detected = service_detected
+        target.bill_id = bill_id
+        target.has_pdf_attachment = has_pdf_attachment
+        target.attachments = cleaned_attachments
+        target.error = cleaned_error
+        target.raw_snippet = cleaned_snippet
+        target.raw_html = cleaned_html
+        target.raw_text = cleaned_text
+        await target.save()
+        return target
+
+    doc = ProcessedEmail(
+        gmail_message_id=gmail_message_id,
+        thread_id=thread_id,
+        history_id=history_id,
+        sender=sender[:320],
+        subject=subject[:512],
+        received_at=received_at,
+        status=status,
+        service_detected=service_detected,
+        bill_id=bill_id,
+        has_pdf_attachment=has_pdf_attachment,
+        attachments=cleaned_attachments,
+        error=cleaned_error,
+        raw_snippet=cleaned_snippet,
+        raw_html=cleaned_html,
+        raw_text=cleaned_text,
+    )
+    try:
+        await doc.insert()
+        return doc
+    except DuplicateKeyError:
+        concurrent = await ProcessedEmail.find_one(
+            ProcessedEmail.gmail_message_id == gmail_message_id
+        )
+        if concurrent is None:
+            raise
+        concurrent.status = status
+        concurrent.service_detected = service_detected
+        concurrent.bill_id = bill_id
+        concurrent.has_pdf_attachment = has_pdf_attachment
+        concurrent.attachments = cleaned_attachments
+        concurrent.error = cleaned_error
+        concurrent.raw_snippet = cleaned_snippet
+        concurrent.raw_html = cleaned_html
+        concurrent.raw_text = cleaned_text
+        await concurrent.save()
+        return concurrent
+
+
+async def _persist_bill_from_parser(
+    bill: Bill,
+    *,
+    gmail_message_id: str,
+) -> Bill:
+    """Attach source metadata and save a parser-extracted Bill idempotently."""
+    bill.source_email_id = gmail_message_id
+    if bill.source_type != SourceType.PDF:
+        bill.source_type = SourceType.EMAIL
+    if bill.canonical_merchant is None:
+        bill.canonical_merchant = await resolve_canonical_merchant(
+            bill.source_service,
+            bill.merchant_name,
+        )
+
+    existing_by_email = await Bill.find_one(Bill.source_email_id == gmail_message_id)
+    if existing_by_email is not None:
+        return existing_by_email
+
+    if bill.order_ref:
+        existing_by_order = await Bill.find_one(
+            {
+                "source_service": bill.source_service,
+                "order_ref": bill.order_ref,
+            }
+        )
+        if existing_by_order is not None:
+            return existing_by_order
+
+    await bill.insert()
+    return bill
+
+
+async def _try_parse_email_to_bill(
+    *,
+    service_slug: str,
+    sender: str,
+    subject: str,
+    received_at: datetime,
+    html_content: str | None,
+    text_content: str | None,
+    gmail_message_id: str,
+) -> tuple[ProcessedEmailStatus, str | None, str | None, bool]:
+    """Pass extracted email body to a registered service parser if available (PR 5+).
+
+    Returns (status, bill_id, error_or_reason, bill_created).
+    """
+    parser = get_parser(service_slug)
+    if parser is None:
+        return ProcessedEmailStatus.PENDING, None, None, False
+
+    if not await parser.can_parse(sender, subject):
+        return (
+            ProcessedEmailStatus.SKIPPED,
+            None,
+            f"Message did not match parser receipt rules for '{service_slug}'.",
+            False,
+        )
+
+    body_to_parse = html_content or text_content
+    if not body_to_parse:
+        return (
+            ProcessedEmailStatus.FAILED,
+            None,
+            "Email had neither HTML nor plain-text body to parse.",
+            False,
+        )
+
+    parsed_bill = await parser.parse(body_to_parse, subject, received_at)
+    if parsed_bill is None:
+        return (
+            ProcessedEmailStatus.SKIPPED,
+            None,
+            f"No bill data extracted by '{service_slug}' parser.",
+            False,
+        )
+
+    saved_bill = await _persist_bill_from_parser(
+        parsed_bill,
+        gmail_message_id=gmail_message_id,
+    )
+    return ProcessedEmailStatus.PROCESSED, str(saved_bill.id), None, True
+
+
+def _should_skip_existing_email(
+    existing: ProcessedEmail,
+    *,
+    retry_failed: bool,
+) -> bool:
+    """Return True if an already-recorded Gmail message needs no further work in this run."""
+    if existing.status == ProcessedEmailStatus.PROCESSED:
+        return True
+    if existing.status == ProcessedEmailStatus.SKIPPED:
+        if existing.service_detected:
+            from app.models.catalog import is_service_active
+
+            if is_service_active(existing.service_detected):
+                return False
+        return True
+    if existing.status == ProcessedEmailStatus.PENDING:
+        return get_parser(existing.service_detected or "") is None
+    if existing.status == ProcessedEmailStatus.FAILED:
+        return not retry_failed
+    return False
+
+
+async def _process_single_message(
+    *,
+    msg_id: str,
+    mode: Literal["initial", "incremental", "fallback_backfill"],
+    retry_failed: bool,
+    gmail_client: Resource,
+    settings: Settings,
+) -> _MessageProcessResult:
+    """Fetch, classify, extract, and persist a single Gmail message."""
+    existing = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == msg_id)
+    if existing is not None:
+        if _should_skip_existing_email(existing, retry_failed=retry_failed):
+            return _MessageProcessResult(
+                outcome="skipped",
+                already_synced_skipped=True,
+            )
+
+        if (
+            existing.status == ProcessedEmailStatus.PENDING
+            and existing.service_detected
+            and (existing.raw_html or existing.raw_text)
+            and get_parser(existing.service_detected) is not None
+        ):
+            status, bill_id, note, created = await _try_parse_email_to_bill(
+                service_slug=existing.service_detected,
+                sender=existing.sender,
+                subject=existing.subject,
+                received_at=existing.received_at,
+                html_content=existing.raw_html,
+                text_content=existing.raw_text,
+                gmail_message_id=msg_id,
+            )
+            existing.status = status
+            existing.bill_id = bill_id
+            existing.error = note
+            await existing.save()
+            if status == ProcessedEmailStatus.SKIPPED:
+                return _MessageProcessResult(outcome="skipped")
+            if status == ProcessedEmailStatus.FAILED:
+                return _MessageProcessResult(outcome="failed")
+            return _MessageProcessResult(
+                outcome="processed",
+                bill_created=created,
+                was_previously_counted=True,
+            )
+
+    was_previously_counted = (
+        existing is not None
+        and existing.status in {ProcessedEmailStatus.PROCESSED, ProcessedEmailStatus.PENDING}
+    )
+
+    if mode == "incremental":
+        meta_msg = await get_email_content(
+            msg_id,
+            msg_format="metadata",
+            metadata_headers=["From", "Subject", "Date"],
+            service=gmail_client,
+            settings=settings,
+        )
+        headers: ParsedEmailHeaders = parse_email_headers(meta_msg)
+        active_match = classify_email(
+            headers.sender,
+            headers.subject,
+            active_only=True,
+        )
+        if active_match is None:
+            catalog_match = classify_email(
+                headers.sender,
+                headers.subject,
+                active_only=False,
+            )
+            skip_reason = (
+                f"Service '{catalog_match.service}' is queued for Wave 2 rollout."
+                if catalog_match is not None
+                else None
+            )
+            await _upsert_processed_email(
+                existing,
+                gmail_message_id=msg_id,
+                thread_id=meta_msg.get("threadId"),
+                history_id=str(meta_msg.get("historyId") or "") or None,
+                sender=headers.sender,
+                subject=headers.subject,
+                received_at=headers.received_at,
+                status=ProcessedEmailStatus.SKIPPED,
+                service_detected=catalog_match.service if catalog_match else None,
+                error=skip_reason,
+            )
+            return _MessageProcessResult(outcome="skipped")
+
+    full_msg = await get_email_content(
+        msg_id,
+        msg_format="full",
+        service=gmail_client,
+        settings=settings,
+    )
+    headers = parse_email_headers(full_msg)
+    active_match = classify_email(
+        headers.sender,
+        headers.subject,
+        active_only=True,
+    )
+
+    if active_match is None:
+        meta_attachments = await extract_attachments(
+            full_msg,
+            service=gmail_client,
+            settings=settings,
+            download_pdfs=False,
+        )
+        has_pdf_hint = any(att.is_pdf for att in meta_attachments)
+        if has_pdf_hint:
+            active_match = classify_email(
+                headers.sender,
+                headers.subject,
+                active_only=True,
+                has_pdf=True,
+            )
+
+    if active_match is None:
+        catalog_match = classify_email(
+            headers.sender,
+            headers.subject,
+            active_only=False,
+        )
+        skip_reason = (
+            f"Service '{catalog_match.service}' is queued for Wave 2 rollout."
+            if catalog_match is not None
+            else None
+        )
+        await _upsert_processed_email(
+            existing,
+            gmail_message_id=msg_id,
+            thread_id=full_msg.get("threadId"),
+            history_id=str(full_msg.get("historyId") or "") or None,
+            sender=headers.sender,
+            subject=headers.subject,
+            received_at=headers.received_at,
+            status=ProcessedEmailStatus.SKIPPED,
+            service_detected=catalog_match.service if catalog_match else None,
+            error=skip_reason,
+        )
+        return _MessageProcessResult(outcome="skipped")
+
+    raw_html = extract_html_body(full_msg)
+    raw_text = extract_text_body(full_msg)
+    extracted_attachments = await extract_attachments(
+        full_msg,
+        service=gmail_client,
+        settings=settings,
+        download_pdfs=True,
+    )
+    attachment_metas = [_to_attachment_meta(att) for att in extracted_attachments]
+    has_pdf = any(att.is_pdf for att in attachment_metas)
+
+    email_status, bill_id, note, bill_created = await _try_parse_email_to_bill(
+        service_slug=active_match.service,
+        sender=headers.sender,
+        subject=headers.subject,
+        received_at=headers.received_at,
+        html_content=raw_html,
+        text_content=raw_text,
+        gmail_message_id=msg_id,
+    )
+
+    await _upsert_processed_email(
+        existing,
+        gmail_message_id=msg_id,
+        thread_id=full_msg.get("threadId"),
+        history_id=str(full_msg.get("historyId") or "") or None,
+        sender=headers.sender,
+        subject=headers.subject,
+        received_at=headers.received_at,
+        status=email_status,
+        service_detected=active_match.service,
+        bill_id=bill_id,
+        has_pdf_attachment=has_pdf,
+        attachments=attachment_metas,
+        error=note,
+        raw_snippet=full_msg.get("snippet"),
+        raw_html=raw_html,
+        raw_text=raw_text,
+    )
+
+    if email_status == ProcessedEmailStatus.SKIPPED:
+        return _MessageProcessResult(outcome="skipped")
+    if email_status == ProcessedEmailStatus.FAILED:
+        return _MessageProcessResult(outcome="failed")
+
+    return _MessageProcessResult(
+        outcome="processed",
+        is_pending_parse=(email_status == ProcessedEmailStatus.PENDING),
+        bill_created=bill_created,
+        was_previously_counted=was_previously_counted,
+    )
+
+
+async def _execute_sync_run(
+    *,
+    sync_state: SyncState,
+    gmail_client: Resource,
+    settings: Settings,
+    max_results: int,
+    days_back: int,
+    custom_query: str | None,
+    force_full_backfill: bool,
+    retry_failed: bool,
+) -> SyncTriggerResponse:
+    """Execute backfill or incremental Gmail sync using an acquired SyncState lock."""
+    started_at = utc_now()
+    pending_parse = 0
+    bills_created = 0
+    already_synced_skipped = 0
+
+    try:
+        has_custom_query = bool(custom_query and custom_query.strip())
+        is_initial = force_full_backfill or not sync_state.last_history_id or has_custom_query
+
+        if is_initial:
+            mode: Literal["initial", "incremental", "fallback_backfill"] = "initial"
+            effective_query = build_gmail_sender_query(
+                active_only=True,
+                days_back=days_back if not has_custom_query else None,
+                custom_query=custom_query,
+            )
+            initial_result = await fetch_emails_initial(
+                max_results=max_results,
+                query=effective_query,
+                service=gmail_client,
+                settings=settings,
+            )
+            candidate_ids = initial_result.message_ids
+            target_history_id = initial_result.latest_history_id
+        else:
+            mode = "incremental"
+            try:
+                history_result = await fetch_emails_since(
+                    sync_state.last_history_id or "",
+                    max_results=max_results,
+                    service=gmail_client,
+                    settings=settings,
+                )
+                candidate_ids = history_result.message_ids
+                target_history_id = history_result.latest_history_id
+            except GmailHistoryExpiredError as exc:
+                logger.warning(
+                    "Stored Gmail historyId '%s' expired (%s); falling back to %d-day backfill.",
+                    sync_state.last_history_id,
+                    exc,
+                    days_back,
+                )
+                mode = "fallback_backfill"
+                effective_query = build_gmail_sender_query(
+                    active_only=True,
+                    days_back=days_back,
+                )
+                fallback_result = await fetch_emails_initial(
+                    max_results=max_results,
+                    query=effective_query,
+                    service=gmail_client,
+                    settings=settings,
+                )
+                candidate_ids = fallback_result.message_ids
+                target_history_id = fallback_result.latest_history_id
+
+        sync_state.current_run_total = len(candidate_ids)
+        await sync_state.save()
+
+        for msg_id in candidate_ids:
+            try:
+                result = await _process_single_message(
+                    msg_id=msg_id,
+                    mode=mode,
+                    retry_failed=retry_failed,
+                    gmail_client=gmail_client,
+                    settings=settings,
+                )
+                if result.outcome == "skipped":
+                    sync_state.current_run_skipped += 1
+                    if result.already_synced_skipped:
+                        already_synced_skipped += 1
+                elif result.outcome == "failed":
+                    sync_state.current_run_failed += 1
+                else:
+                    sync_state.current_run_processed += 1
+                    if not result.was_previously_counted:
+                        sync_state.total_emails_processed += 1
+                    if result.is_pending_parse:
+                        pending_parse += 1
+                    if result.bill_created:
+                        bills_created += 1
+
+            except GmailMessageNotFoundError as exc:
+                logger.info("Skipping vanished Gmail message %s: %s", msg_id, exc)
+                existing_doc = await ProcessedEmail.find_one(
+                    ProcessedEmail.gmail_message_id == msg_id
+                )
+                await _upsert_processed_email(
+                    existing_doc,
+                    gmail_message_id=msg_id,
+                    thread_id=None,
+                    history_id=None,
+                    sender="unknown",
+                    subject="",
+                    received_at=utc_now(),
+                    status=ProcessedEmailStatus.SKIPPED,
+                    error=str(exc),
+                )
+                sync_state.current_run_skipped += 1
+
+            except GmailNotConnectedError:
+                raise
+
+            except Exception as exc:
+                logger.exception("Failed syncing Gmail message '%s': %s", msg_id, exc)
+                existing_doc = await ProcessedEmail.find_one(
+                    ProcessedEmail.gmail_message_id == msg_id
+                )
+                await _upsert_processed_email(
+                    existing_doc,
+                    gmail_message_id=msg_id,
+                    thread_id=existing_doc.thread_id if existing_doc else None,
+                    history_id=existing_doc.history_id if existing_doc else None,
+                    sender=existing_doc.sender if existing_doc else "unknown",
+                    subject=existing_doc.subject if existing_doc else "",
+                    received_at=existing_doc.received_at if existing_doc else utc_now(),
+                    status=ProcessedEmailStatus.FAILED,
+                    service_detected=existing_doc.service_detected if existing_doc else None,
+                    error=str(exc),
+                )
+                sync_state.current_run_failed += 1
+
+            await sync_state.save()
+            if settings.sync_gmail_batch_delay_seconds > 0:
+                await asyncio.sleep(settings.sync_gmail_batch_delay_seconds)
+
+        completed_at = utc_now()
+        sync_state.last_synced_at = completed_at
+        if (not has_custom_query or not sync_state.last_history_id) and target_history_id:
+            sync_state.last_history_id = target_history_id
+        sync_state.status = SyncStatus.IDLE
+        sync_state.last_error = None
+        await sync_state.save()
+
+        summary = SyncRunSummary(
+            mode=mode,
+            total=sync_state.current_run_total,
+            processed=sync_state.current_run_processed,
+            failed=sync_state.current_run_failed,
+            skipped=sync_state.current_run_skipped,
+            pending_parse=pending_parse,
+            bills_created=bills_created,
+            already_synced_skipped=already_synced_skipped,
+            last_history_id=sync_state.last_history_id,
+            started_at=started_at,
+            completed_at=completed_at,
+        )
+        msg_parts = [f"{summary.processed} processed"]
+        if pending_parse > 0:
+            msg_parts.append(f"{pending_parse} awaiting parser")
+        if bills_created > 0:
+            msg_parts.append(f"{bills_created} bills created")
+        if summary.skipped > 0:
+            msg_parts.append(f"{summary.skipped} skipped")
+        if summary.failed > 0:
+            msg_parts.append(f"{summary.failed} failed")
+
+        return SyncTriggerResponse(
+            started=True,
+            message=f"Gmail {mode} sync completed: {', '.join(msg_parts)}.",
+            summary=summary,
+            sync_state=SyncStateResponse.from_sync_state(sync_state),
+        )
+
+    except GmailNotConnectedError as exc:
+        cred_doc = await OAuthCredential.find_one(
+            OAuthCredential.provider == GOOGLE_GMAIL_PROVIDER
+        )
+        if cred_doc is not None and not cred_doc.needs_reauth:
+            cred_doc.needs_reauth = True
+            await cred_doc.save()
+        sync_state.status = SyncStatus.ERROR
+        sync_state.last_error = str(exc)[:1950]
+        await sync_state.save()
+        raise
+
+    except Exception as exc:
+        sync_state.status = SyncStatus.ERROR
+        sync_state.last_error = str(exc)[:1950]
+        await sync_state.save()
+        raise
+
+
+async def run_sync(
+    settings: Settings | None = None,
+    *,
+    max_results: int | None = None,
+    days_back: int | None = None,
+    query: str | None = None,
+    force_full_backfill: bool = False,
+    retry_failed: bool = True,
+    background: bool = False,
+    gmail_service: Resource | None = None,
+) -> SyncTriggerResponse:
+    """Orchestrate a Gmail backfill or incremental sync run (blocking or background)."""
+    cfg = settings or get_settings()
+    auth_status = await get_auth_status(cfg)
+    if not auth_status.connected or not auth_status.email:
+        raise SyncNotConfiguredError(
+            "Gmail account is not connected or requires reconnection before syncing."
+        )
+
+    gmail_client = gmail_service or await build_gmail_service(cfg)
+    sync_state = await _acquire_sync_slot(
+        account_email=auth_status.email,
+        settings=cfg,
+    )
+
+    effective_max_results = max_results or cfg.sync_default_max_results
+    effective_days_back = days_back or cfg.sync_default_backfill_days
+
+    if background:
+        started_at = utc_now()
+
+        async def _bg_runner() -> None:
+            try:
+                await _execute_sync_run(
+                    sync_state=sync_state,
+                    gmail_client=gmail_client,
+                    settings=cfg,
+                    max_results=effective_max_results,
+                    days_back=effective_days_back,
+                    custom_query=query,
+                    force_full_backfill=force_full_backfill,
+                    retry_failed=retry_failed,
+                )
+            except asyncio.CancelledError:
+                sync_state.status = SyncStatus.IDLE
+                sync_state.last_error = "Sync cancelled during server shutdown."
+                await sync_state.save()
+                raise
+            except Exception as exc:
+                logger.warning("Background Gmail sync failed: %s", exc)
+            finally:
+                _active_sync_tasks.pop(GMAIL_SYNC_SOURCE, None)
+
+        task = asyncio.create_task(_bg_runner(), name="gmail-sync-run")
+        _active_sync_tasks[GMAIL_SYNC_SOURCE] = task
+
+        return SyncTriggerResponse(
+            started=True,
+            message="Gmail sync started in background.",
+            summary=SyncRunSummary(
+                mode="background",
+                last_history_id=sync_state.last_history_id,
+                started_at=started_at,
+                completed_at=None,
+            ),
+            sync_state=SyncStateResponse.from_sync_state(sync_state),
+        )
+
+    return await _execute_sync_run(
+        sync_state=sync_state,
+        gmail_client=gmail_client,
+        settings=cfg,
+        max_results=effective_max_results,
+        days_back=effective_days_back,
+        custom_query=query,
+        force_full_backfill=force_full_backfill,
+        retry_failed=retry_failed,
+    )
+
+
+async def shutdown_sync_tasks() -> None:
+    """Cancel and await any active background Gmail sync tasks during app shutdown."""
+    tasks = list(_active_sync_tasks.values())
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _active_sync_tasks.clear()
+
+
+async def get_sync_status(settings: Settings | None = None) -> SyncStatusOverviewResponse:
+    """Return current Gmail sync watermark, active catalog senders, and email counts."""
+    cfg = settings or get_settings()
+    auth_status = await get_auth_status(cfg)
+    sync_state = await SyncState.find_one(SyncState.source == GMAIL_SYNC_SOURCE)
+
+    emails_col = ProcessedEmail.get_pymongo_collection()
+    total = int(await emails_col.count_documents({}))
+    processed = int(
+        await emails_col.count_documents({"status": ProcessedEmailStatus.PROCESSED.value})
+    )
+    pending = int(
+        await emails_col.count_documents({"status": ProcessedEmailStatus.PENDING.value})
+    )
+    failed = int(
+        await emails_col.count_documents({"status": ProcessedEmailStatus.FAILED.value})
+    )
+    skipped = int(
+        await emails_col.count_documents({"status": ProcessedEmailStatus.SKIPPED.value})
+    )
+    with_pdf = int(await emails_col.count_documents({"has_pdf_attachment": True}))
+
+    active_services = [svc.id.value for svc in get_active_catalog_services()]
+    known_senders_count = len(get_known_senders(active_only=True))
+
+    return SyncStatusOverviewResponse(
+        gmail_connected=auth_status.connected,
+        needs_reauth=auth_status.needs_reauth,
+        account_email=auth_status.email,
+        is_syncing=bool(sync_state and sync_state.status == SyncStatus.SYNCING),
+        active_services=active_services,
+        known_senders_count=known_senders_count,
+        sync_state=SyncStateResponse.from_sync_state(sync_state) if sync_state else None,
+        email_counts=ProcessedEmailCounts(
+            total=total,
+            processed=processed,
+            pending=pending,
+            failed=failed,
+            skipped=skipped,
+            with_pdf=with_pdf,
+        ),
+    )
+
+
+async def list_processed_emails(
+    *,
+    status_filter: ProcessedEmailStatus | None = None,
+    service_detected: str | None = None,
+    has_pdf_attachment: bool | None = None,
+    page: int = 1,
+    limit: int = 20,
+) -> tuple[list[ProcessedEmail], int]:
+    """Query paginated ProcessedEmail records with optional status/service/PDF filters."""
+    if page < 1:
+        raise ValueError("page must be >= 1")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+
+    query: dict[str, Any] = {}
+    if status_filter is not None:
+        query["status"] = status_filter.value
+    if service_detected is not None and service_detected.strip():
+        query["service_detected"] = service_detected.strip().lower()
+    if has_pdf_attachment is not None:
+        query["has_pdf_attachment"] = has_pdf_attachment
+
+    cursor = ProcessedEmail.find(query)
+    total = await cursor.count()
+    items = (
+        await cursor.sort(("received_at", SortDirection.DESCENDING))
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .to_list()
+    )
+    return items, total
+
+
+async def get_processed_email_by_id(
+    email_id: str | PydanticObjectId,
+) -> ProcessedEmail | None:
+    """Fetch a single ProcessedEmail document by ObjectId or Gmail message ID."""
+    oid = parse_object_id(email_id)
+    if oid is not None:
+        return await ProcessedEmail.get(oid)
+    if isinstance(email_id, str) and email_id.strip():
+        return await ProcessedEmail.find_one(
+            ProcessedEmail.gmail_message_id == email_id.strip()
+        )
+    return None

@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.header import decode_header
+from email.utils import parsedate_to_datetime
+import hashlib
+import json
 import logging
+import random
+import re
 import secrets
 from contextlib import asynccontextmanager
-from datetime import timedelta
-from typing import AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import httpx
 from google.auth.exceptions import RefreshError
@@ -15,6 +24,7 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import Resource, build
+from googleapiclient.errors import HttpError
 
 from app.config import Settings, get_settings
 from app.models.common import ensure_utc, utc_now
@@ -64,6 +74,62 @@ class OAuthTokenExchangeError(GmailAuthError):
 
 class GmailNotConnectedError(GmailAuthError):
     """Raised when no valid Gmail OAuth credential is available."""
+
+
+class GmailSyncError(Exception):
+    """Base error for Gmail message listing, history sync, and extraction failures."""
+
+
+class GmailHistoryExpiredError(GmailSyncError):
+    """Raised when Gmail rejects startHistoryId because it is expired or invalid."""
+
+
+class GmailMessageNotFoundError(GmailSyncError):
+    """Raised when a Gmail message no longer exists (HTTP 404)."""
+
+
+class GmailRateLimitError(GmailSyncError):
+    """Raised when Gmail API rate limits or transient server errors exhaust retries."""
+
+
+@dataclass(frozen=True, slots=True)
+class GmailInitialFetchResult:
+    """Message IDs and checkpoint historyId returned from initial backfill listing."""
+
+    message_ids: list[str]
+    latest_history_id: str | None
+    query: str
+
+
+@dataclass(frozen=True, slots=True)
+class GmailHistoryFetchResult:
+    """New message IDs and updated historyId returned from incremental history sync."""
+
+    message_ids: list[str]
+    latest_history_id: str | None
+    history_records_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedEmailHeaders:
+    """Decoded core headers and UTC received timestamp extracted from a Gmail message."""
+
+    sender: str
+    subject: str
+    received_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractedAttachment:
+    """Decoded metadata and optional binary payload for a Gmail attachment."""
+
+    attachment_id: str | None
+    filename: str
+    mime_type: str
+    size_bytes: int
+    is_pdf: bool
+    data: bytes | None = None
+    sha256: str | None = None
 
 
 def _get_refresh_lock() -> asyncio.Lock:
@@ -620,3 +686,545 @@ async def disconnect_google_oauth(
         revoked=revoked,
         message=message,
     )
+
+
+_RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+_CHARSET_RE = re.compile(r'charset="?([^";\s]+)"?', re.IGNORECASE)
+
+
+def _http_error_status(exc: HttpError) -> int | None:
+    """Extract numeric HTTP status code from a googleapiclient HttpError."""
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code
+    resp = getattr(exc, "resp", None)
+    raw_status = getattr(resp, "status", None)
+    try:
+        return int(raw_status) if raw_status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _http_error_reason(exc: HttpError) -> str:
+    """Extract Google API error reason string from HttpError JSON body if available."""
+    content = getattr(exc, "content", None)
+    if isinstance(content, bytes):
+        text = content.decode("utf-8", errors="ignore")
+    elif isinstance(content, str):
+        text = content
+    else:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return ""
+    errors = parsed.get("error", {}).get("errors", [])
+    if isinstance(errors, list) and errors:
+        return str(errors[0].get("reason", ""))
+    return ""
+
+
+def _retry_after_seconds(exc: HttpError) -> float | None:
+    """Parse numeric Retry-After header from HttpError when provided by Gmail."""
+    resp = getattr(exc, "resp", None)
+    if resp is None or not hasattr(resp, "get"):
+        return None
+    raw = resp.get("retry-after") or resp.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, min(float(raw), 10.0))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _execute_gmail_request(
+    request_factory: Callable[[], Any],
+    *,
+    settings: Settings | None = None,
+    operation: str = "gmail_api",
+) -> Any:
+    """Execute a synchronous googleapiclient request in a worker thread with backoff retries."""
+    cfg = settings or get_settings()
+    max_retries = cfg.sync_max_retries
+
+    for attempt in range(max_retries + 1):
+        try:
+            return await asyncio.to_thread(lambda: request_factory().execute())
+        except RefreshError as exc:
+            logger.warning("Gmail token refresh failed during %s: %s", operation, exc)
+            raise GmailNotConnectedError(
+                "Gmail authorization was revoked or expired. Please reconnect Gmail."
+            ) from exc
+        except HttpError as exc:
+            status_code = _http_error_status(exc)
+            reason = _http_error_reason(exc)
+            if status_code == 401:
+                raise GmailNotConnectedError(
+                    "Gmail authorization is no longer valid. Please reconnect Gmail."
+                ) from exc
+
+            is_rate_limit = status_code in _RETRYABLE_HTTP_STATUSES or (
+                status_code == 403
+                and reason in {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"}
+            )
+            if not is_rate_limit:
+                raise
+
+            if attempt >= max_retries:
+                raise GmailRateLimitError(
+                    f"Gmail API {operation} hit rate limit or transient error (HTTP {status_code})."
+                ) from exc
+
+            retry_after = _retry_after_seconds(exc)
+            backoff = min(0.5 * (2**attempt) + random.uniform(0.0, 0.25), 10.0)
+            wait_seconds = max(backoff, retry_after or 0.0)
+            logger.warning(
+                "Retrying Gmail %s after HTTP %s (%s) in %.2fs (attempt %d/%d)",
+                operation,
+                status_code,
+                reason or "transient",
+                wait_seconds,
+                attempt + 1,
+                max_retries,
+            )
+            await asyncio.sleep(wait_seconds)
+        except (TimeoutError, OSError) as exc:
+            if attempt >= max_retries:
+                raise GmailRateLimitError(
+                    f"Gmail API {operation} failed due to network timeout: {exc}"
+                ) from exc
+            backoff = min(0.5 * (2**attempt), 8.0)
+            logger.warning(
+                "Retrying Gmail %s after network error in %.2fs (attempt %d/%d): %s",
+                operation,
+                backoff,
+                attempt + 1,
+                max_retries,
+                exc,
+            )
+            await asyncio.sleep(backoff)
+
+
+async def get_gmail_profile(
+    *,
+    service: Resource | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Fetch the authenticated user's Gmail profile including current mailbox historyId."""
+    cfg = settings or get_settings()
+    gmail_client = service or await build_gmail_service(cfg)
+    result = await _execute_gmail_request(
+        lambda: gmail_client.users().getProfile(userId="me"),
+        settings=cfg,
+        operation="users.getProfile",
+    )
+    return result if isinstance(result, dict) else {}
+
+
+async def fetch_emails_initial(
+    max_results: int = 100,
+    query: str | None = None,
+    *,
+    service: Resource | None = None,
+    settings: Settings | None = None,
+) -> GmailInitialFetchResult:
+    """List matching Gmail message IDs for initial backfill along with starting historyId."""
+    cfg = settings or get_settings()
+    gmail_client = service or await build_gmail_service(cfg)
+    target_limit = max(1, min(max_results, 500))
+    effective_query = (query or "").strip()
+
+    # Capture current mailbox historyId before scanning messages so incremental sync
+    # picks up any messages arriving mid-backfill without gaps.
+    profile = await get_gmail_profile(service=gmail_client, settings=cfg)
+    raw_history = profile.get("historyId")
+    latest_history_id = str(raw_history).strip() if raw_history is not None else None
+
+    message_ids: list[str] = []
+    seen_ids: set[str] = set()
+    page_token: str | None = None
+
+    while len(message_ids) < target_limit:
+        batch_size = min(100, target_limit - len(message_ids))
+        list_kwargs: dict[str, Any] = {
+            "userId": "me",
+            "maxResults": batch_size,
+        }
+        if effective_query:
+            list_kwargs["q"] = effective_query
+        if page_token:
+            list_kwargs["pageToken"] = page_token
+
+        response = await _execute_gmail_request(
+            lambda kw=list_kwargs: gmail_client.users().messages().list(**kw),
+            settings=cfg,
+            operation="users.messages.list",
+        )
+        if not isinstance(response, dict):
+            break
+
+        for msg_stub in response.get("messages", []) or []:
+            msg_id = str(msg_stub.get("id", "")).strip()
+            if msg_id and msg_id not in seen_ids:
+                seen_ids.add(msg_id)
+                message_ids.append(msg_id)
+                if len(message_ids) >= target_limit:
+                    break
+
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            break
+        if cfg.sync_gmail_batch_delay_seconds > 0:
+            await asyncio.sleep(cfg.sync_gmail_batch_delay_seconds)
+
+    return GmailInitialFetchResult(
+        message_ids=message_ids,
+        latest_history_id=latest_history_id,
+        query=effective_query,
+    )
+
+
+async def fetch_emails_since(
+    history_id: str,
+    *,
+    max_results: int = 500,
+    service: Resource | None = None,
+    settings: Settings | None = None,
+) -> GmailHistoryFetchResult:
+    """Fetch newly added Gmail message IDs incrementally since a stored historyId."""
+    cleaned_history_id = history_id.strip()
+    if not cleaned_history_id:
+        raise GmailHistoryExpiredError("Stored historyId is empty.")
+
+    cfg = settings or get_settings()
+    gmail_client = service or await build_gmail_service(cfg)
+    target_limit = max(1, min(max_results, 500))
+
+    message_ids: list[str] = []
+    seen_ids: set[str] = set()
+    page_token: str | None = None
+    latest_history_id: str | None = cleaned_history_id
+    history_records_count = 0
+
+    while len(message_ids) < target_limit:
+        history_kwargs: dict[str, Any] = {
+            "userId": "me",
+            "startHistoryId": cleaned_history_id,
+            "historyTypes": ["messageAdded"],
+            "maxResults": min(500, target_limit),
+        }
+        if page_token:
+            history_kwargs["pageToken"] = page_token
+
+        try:
+            response = await _execute_gmail_request(
+                lambda kw=history_kwargs: gmail_client.users().history().list(**kw),
+                settings=cfg,
+                operation="users.history.list",
+            )
+        except HttpError as exc:
+            status_code = _http_error_status(exc)
+            if status_code in {400, 404}:
+                raise GmailHistoryExpiredError(
+                    f"Gmail historyId '{cleaned_history_id}' expired or is invalid (HTTP {status_code})."
+                ) from exc
+            raise
+
+        if not isinstance(response, dict):
+            break
+
+        if response.get("historyId") is not None:
+            latest_history_id = str(response["historyId"]).strip() or latest_history_id
+
+        history_entries = response.get("history", []) or []
+        history_records_count += len(history_entries)
+        for entry in history_entries:
+            for added in entry.get("messagesAdded", []) or []:
+                message_meta = added.get("message") or {}
+                labels = set(message_meta.get("labelIds") or [])
+                if "DRAFT" in labels:
+                    continue
+                msg_id = str(message_meta.get("id", "")).strip()
+                if msg_id and msg_id not in seen_ids:
+                    seen_ids.add(msg_id)
+                    message_ids.append(msg_id)
+                    if len(message_ids) >= target_limit:
+                        break
+            if len(message_ids) >= target_limit:
+                break
+
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            break
+        if cfg.sync_gmail_batch_delay_seconds > 0:
+            await asyncio.sleep(cfg.sync_gmail_batch_delay_seconds)
+
+    return GmailHistoryFetchResult(
+        message_ids=message_ids,
+        latest_history_id=latest_history_id,
+        history_records_count=history_records_count,
+    )
+
+
+async def get_email_content(
+    message_id: str,
+    *,
+    msg_format: str = "full",
+    metadata_headers: list[str] | None = None,
+    service: Resource | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Fetch a single Gmail message payload in `full` or `metadata` format."""
+    cfg = settings or get_settings()
+    gmail_client = service or await build_gmail_service(cfg)
+    get_kwargs: dict[str, Any] = {
+        "userId": "me",
+        "id": message_id.strip(),
+        "format": msg_format,
+    }
+    if metadata_headers:
+        get_kwargs["metadataHeaders"] = metadata_headers
+
+    try:
+        result = await _execute_gmail_request(
+            lambda: gmail_client.users().messages().get(**get_kwargs),
+            settings=cfg,
+            operation=f"users.messages.get({msg_format})",
+        )
+    except HttpError as exc:
+        if _http_error_status(exc) == 404:
+            raise GmailMessageNotFoundError(
+                f"Gmail message '{message_id}' was not found."
+            ) from exc
+        raise
+    return result if isinstance(result, dict) else {}
+
+
+def _decode_mime_header_value(raw_value: str) -> str:
+    """Decode RFC 2047 MIME-encoded header values cleanly."""
+    if "=?" not in raw_value:
+        return raw_value.strip()
+    parts: list[str] = []
+    for chunk, charset in decode_header(raw_value):
+        if isinstance(chunk, bytes):
+            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+        else:
+            parts.append(chunk)
+    return "".join(parts).strip()
+
+
+def _header_map(part: dict[str, Any]) -> dict[str, str]:
+    """Build a lowercase-keyed header dictionary from a Gmail MIME part or payload."""
+    headers: dict[str, str] = {}
+    for item in part.get("headers", []) or []:
+        name = str(item.get("name", "")).strip().lower()
+        value = str(item.get("value", "")).strip()
+        if name and name not in headers:
+            headers[name] = value
+    return headers
+
+
+def parse_email_headers(message: dict[str, Any]) -> ParsedEmailHeaders:
+    """Extract normalized From, Subject, and UTC received_at from a Gmail message."""
+    payload = message.get("payload") or {}
+    headers = _header_map(payload)
+
+    sender = _decode_mime_header_value(headers.get("from", "")) or "unknown"
+    subject = _decode_mime_header_value(headers.get("subject", ""))
+
+    received_at: datetime | None = None
+    raw_date = headers.get("date")
+    if raw_date:
+        try:
+            parsed_dt = parsedate_to_datetime(raw_date)
+            if parsed_dt is not None:
+                received_at = ensure_utc(parsed_dt)
+        except (TypeError, ValueError, IndexError):
+            received_at = None
+
+    if received_at is None:
+        raw_internal = message.get("internalDate")
+        if raw_internal is not None:
+            try:
+                millis = int(str(raw_internal))
+                received_at = datetime.fromtimestamp(millis / 1000.0, tz=timezone.utc)
+            except (TypeError, ValueError, OSError):
+                received_at = None
+
+    if received_at is None:
+        received_at = utc_now()
+
+    return ParsedEmailHeaders(
+        sender=sender,
+        subject=subject,
+        received_at=received_at,
+    )
+
+
+def decode_base64url_bytes(encoded: str) -> bytes:
+    """Decode Gmail URL-safe base64 strings, adding missing `=` padding cleanly."""
+    cleaned = encoded.strip()
+    if not cleaned:
+        return b""
+    padded = cleaned + "=" * (-len(cleaned) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (binascii.Error, ValueError):
+        return base64.b64decode(padded.encode("ascii"), validate=False)
+
+
+def _decode_part_text(part: dict[str, Any]) -> str | None:
+    """Decode text payload bytes using MIME part charset with UTF-8 fallback."""
+    body = part.get("body") or {}
+    encoded_data = body.get("data")
+    if not isinstance(encoded_data, str) or not encoded_data.strip():
+        return None
+    raw_bytes = decode_base64url_bytes(encoded_data)
+    if not raw_bytes:
+        return None
+
+    headers = _header_map(part)
+    content_type = headers.get("content-type", "")
+    charset_match = _CHARSET_RE.search(content_type)
+    charset = charset_match.group(1).strip() if charset_match else "utf-8"
+
+    try:
+        text = raw_bytes.decode(charset, errors="replace")
+    except LookupError:
+        text = raw_bytes.decode("utf-8", errors="replace")
+    return text if text.strip() else None
+
+
+def _extract_mime_body(payload: dict[str, Any], target_mime: str) -> str | None:
+    """Recursively collect inline MIME body parts matching `target_mime`."""
+    matches: list[str] = []
+
+    def _walk(part: dict[str, Any]) -> None:
+        mime_type = str(part.get("mimeType", "")).strip().lower()
+        headers = _header_map(part)
+        disposition = headers.get("content-disposition", "").lower()
+        is_attachment = disposition.startswith("attachment") or bool(part.get("filename"))
+
+        if mime_type == target_mime and not is_attachment:
+            decoded = _decode_part_text(part)
+            if decoded:
+                matches.append(decoded)
+
+        for child in part.get("parts", []) or []:
+            if isinstance(child, dict):
+                _walk(child)
+
+    _walk(payload)
+    if not matches:
+        return None
+    return matches[0] if len(matches) == 1 else "\n".join(matches)
+
+
+def extract_html_body(message: dict[str, Any]) -> str | None:
+    """Decode the primary HTML body (`text/html`) from a Gmail message payload."""
+    payload = message.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    return _extract_mime_body(payload, "text/html")
+
+
+def extract_text_body(message: dict[str, Any]) -> str | None:
+    """Decode the fallback plain-text body (`text/plain`) from a Gmail message payload."""
+    payload = message.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    return _extract_mime_body(payload, "text/plain")
+
+
+def _is_pdf_part(filename: str, mime_type: str) -> bool:
+    """Determine whether a MIME part represents a PDF invoice attachment."""
+    normalized_mime = mime_type.strip().lower()
+    normalized_name = filename.strip().lower()
+    return normalized_mime in {"application/pdf", "application/x-pdf"} or (
+        normalized_name.endswith(".pdf")
+    )
+
+
+async def extract_attachments(
+    message: dict[str, Any],
+    *,
+    service: Resource | None = None,
+    settings: Settings | None = None,
+    download_pdfs: bool = True,
+) -> list[ExtractedAttachment]:
+    """Detect attachments in a Gmail message and optionally download PDF payloads."""
+    payload = message.get("payload")
+    if not isinstance(payload, dict):
+        return []
+
+    message_id = str(message.get("id", "")).strip()
+    cfg = settings or get_settings()
+    attachments: list[ExtractedAttachment] = []
+
+    async def _walk(part: dict[str, Any]) -> None:
+        mime_type = str(part.get("mimeType", "application/octet-stream")).strip().lower()
+        filename = str(part.get("filename", "") or "").strip()
+        headers = _header_map(part)
+        disposition = headers.get("content-disposition", "").lower()
+        body = part.get("body") or {}
+        attachment_id = (
+            str(body.get("attachmentId", "")).strip() or None
+            if body.get("attachmentId")
+            else None
+        )
+        raw_size = int(body.get("size") or 0)
+
+        is_pdf = _is_pdf_part(filename, mime_type)
+        is_explicit_attachment = disposition.startswith("attachment")
+        is_non_body_part = bool(filename) and (
+            is_pdf or is_explicit_attachment or not mime_type.startswith("image/")
+        )
+
+        if is_explicit_attachment or is_pdf or is_non_body_part:
+            resolved_filename = filename or (
+                f"attachment-{len(attachments) + 1}.pdf"
+                if is_pdf
+                else f"attachment-{len(attachments) + 1}"
+            )
+            data_bytes: bytes | None = None
+            sha256_hex: str | None = None
+
+            if is_pdf and download_pdfs:
+                inline_data = body.get("data")
+                if isinstance(inline_data, str) and inline_data.strip():
+                    data_bytes = decode_base64url_bytes(inline_data)
+                elif attachment_id and message_id and service is not None:
+                    att_resp = await _execute_gmail_request(
+                        lambda att_id=attachment_id: service.users()
+                        .messages()
+                        .attachments()
+                        .get(userId="me", messageId=message_id, id=att_id),
+                        settings=cfg,
+                        operation="users.messages.attachments.get",
+                    )
+                    if isinstance(att_resp, dict) and isinstance(att_resp.get("data"), str):
+                        data_bytes = decode_base64url_bytes(att_resp["data"])
+
+                if data_bytes:
+                    sha256_hex = hashlib.sha256(data_bytes).hexdigest()
+                    raw_size = len(data_bytes)
+
+            attachments.append(
+                ExtractedAttachment(
+                    attachment_id=attachment_id,
+                    filename=resolved_filename[:255],
+                    mime_type=mime_type[:128],
+                    size_bytes=max(0, raw_size),
+                    is_pdf=is_pdf,
+                    data=data_bytes,
+                    sha256=sha256_hex,
+                )
+            )
+
+        for child in part.get("parts", []) or []:
+            if isinstance(child, dict):
+                await _walk(child)
+
+    await _walk(payload)
+    return attachments
