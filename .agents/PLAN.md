@@ -164,8 +164,8 @@ Each PR maps to one plan file. PRs are ordered by dependency — each builds on 
 |----|-------------|-----------|-------------|------------|
 | **PR 1** | `feat/project-scaffold` | [01-project-scaffold.md](plans/01-project-scaffold.md) | Next.js + FastAPI project scaffolding, Tailwind, Shadcn/ui, MongoDB connection, folder structure ✅ | — |
 | **PR 2** | `feat/database-models` | [02-database-models.md](plans/02-database-models.md) | MongoDB document models (Bill, SyncState, ProcessedEmail, Merchant), domain enums, service catalog, Pydantic schemas, CRUD service ✅ | PR 1 |
-| **PR 3** | `feat/gmail-oauth` | [03-gmail-oauth.md](plans/03-gmail-oauth.md) | Gmail OAuth2 flow + live `/api/status` & `/status` dynamic runtime status (infra, verticals, services, features) | PR 2 |
-| **PR 4** | `feat/email-sync-engine` | [04-email-sync-engine.md](plans/04-email-sync-engine.md) | Gmail sync engine: fetch emails for active Wave 1 senders, store raw, track historyId | PR 3 |
+| **PR 3** | `feat/gmail-oauth` | [03-gmail-oauth.md](plans/03-gmail-oauth.md) | Gmail OAuth2 flow + live `/api/status` & `/status` dynamic runtime status (infra, verticals, services, features) ✅ | PR 2 |
+| **PR 4** | `feat/email-sync-engine` | [04-email-sync-engine.md](plans/04-email-sync-engine.md) | Gmail sync engine: fetch emails for active Wave 1 senders, store raw, track historyId ✅ | PR 3 |
 | **PR 5** | `feat/email-parsers` | [05-email-parsers.md](plans/05-email-parsers.md) | HTML email parser framework + Wave 1 parsers: Zomato, Uber, Blinkit, District | PR 4 |
 | **PR 6** | `feat/pdf-parser` | [06-pdf-parser.md](plans/06-pdf-parser.md) | PDF attachment extraction + parsing for Wave 1 invoice PDFs & upload endpoint | PR 5 |
 | **PR 7** | `feat/bill-api` | [07-bill-api.md](plans/07-bill-api.md) | Bills CRUD API: list, filter (incl. service subsections), aggregate, detail, manual edit endpoints | PR 6 |
