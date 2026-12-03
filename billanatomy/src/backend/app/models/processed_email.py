@@ -18,11 +18,35 @@ from app.models.common import (
 from app.models.enums import ProcessedEmailStatus
 
 
+class EmailAttachmentMeta(BaseModel):
+    """Metadata for an email attachment discovered during Gmail sync."""
+
+    attachment_id: str | None = Field(default=None, max_length=512)
+    filename: str = Field(..., min_length=1, max_length=255)
+    mime_type: str = Field(default="application/octet-stream", max_length=128)
+    size_bytes: int = Field(default=0, ge=0)
+    is_pdf: bool = False
+    sha256: str | None = Field(default=None, max_length=64)
+
+    @field_validator("filename")
+    @classmethod
+    def validate_filename(cls, value: str) -> str:
+        """Ensure attachment filename is non-blank."""
+        return require_non_blank(value, "Attachment filename")
+
+    @field_validator("attachment_id", "sha256", mode="before")
+    @classmethod
+    def clean_optional_attachment_fields(cls, value: str | None) -> str | None:
+        """Collapse empty optional attachment strings to None."""
+        return strip_optional_str(value)
+
+
 class ProcessedEmailFields(BaseModel):
     """Shared fields tracking ingested email processing state."""
 
     gmail_message_id: str = Field(..., min_length=1, max_length=128)
     thread_id: str | None = Field(default=None, max_length=128)
+    history_id: str | None = Field(default=None, max_length=128)
     sender: str = Field(..., min_length=1, max_length=320)
     subject: str = Field(default="", max_length=512)
     received_at: datetime
@@ -30,8 +54,11 @@ class ProcessedEmailFields(BaseModel):
     service_detected: str | None = Field(default=None, max_length=64)
     bill_id: str | None = Field(default=None, max_length=64)
     has_pdf_attachment: bool = False
+    attachments: list[EmailAttachmentMeta] = Field(default_factory=list)
     error: str | None = Field(default=None, max_length=2000)
     raw_snippet: str | None = Field(default=None, max_length=1000)
+    raw_html: str | None = Field(default=None, max_length=2_000_000)
+    raw_text: str | None = Field(default=None, max_length=500_000)
 
     @field_validator("gmail_message_id", "sender")
     @classmethod
@@ -52,17 +79,42 @@ class ProcessedEmailFields(BaseModel):
         cleaned = strip_optional_str(value)
         return normalize_slug(cleaned) if cleaned is not None else None
 
-    @field_validator("thread_id", "bill_id", "error", "raw_snippet", mode="before")
+    @field_validator(
+        "thread_id",
+        "history_id",
+        "bill_id",
+        "error",
+        "raw_snippet",
+        mode="before",
+    )
     @classmethod
     def clean_optional_fields(cls, value: str | None) -> str | None:
         """Collapse blank optional strings to None."""
         return strip_optional_str(value)
+
+    @field_validator("raw_html", "raw_text", mode="before")
+    @classmethod
+    def clean_optional_body(cls, value: str | None) -> str | None:
+        """Collapse whitespace-only body strings to None without stripping internal markup."""
+        if value is None:
+            return None
+        return value if value.strip() else None
 
     @field_validator("received_at")
     @classmethod
     def validate_received_at(cls, value: datetime) -> datetime:
         """Normalize received_at timestamp to UTC."""
         return ensure_utc(value)
+
+    @property
+    def has_html(self) -> bool:
+        """Return whether extracted HTML body content is stored."""
+        return bool(self.raw_html)
+
+    @property
+    def has_text(self) -> bool:
+        """Return whether extracted plain-text body content is stored."""
+        return bool(self.raw_text)
 
 
 class ProcessedEmail(Document, ProcessedEmailFields):

@@ -35,7 +35,17 @@ from app.schemas.status import (
     SystemStatusResponse,
     VerticalLiveStatus,
 )
-from app.schemas.sync import ProcessedEmailResponse, SyncStateResponse
+from app.schemas.sync import (
+    ProcessedEmailCounts,
+    ProcessedEmailDetailResponse,
+    ProcessedEmailListResponse,
+    ProcessedEmailResponse,
+    SyncRunSummary,
+    SyncStateResponse,
+    SyncStatusOverviewResponse,
+    SyncTriggerRequest,
+    SyncTriggerResponse,
+)
 
 __all__ = [
     "AggregationResponse",
@@ -58,12 +68,19 @@ __all__ = [
     "InfrastructureComponentStatus",
     "MerchantCreate",
     "MerchantResponse",
+    "ProcessedEmailCounts",
+    "ProcessedEmailDetailResponse",
+    "ProcessedEmailListResponse",
     "ProcessedEmailResponse",
     "ServiceCatalogItem",
     "ServiceLiveStatus",
     "ServiceSpendBucket",
     "StatusSummaryCounts",
+    "SyncRunSummary",
     "SyncStateResponse",
+    "SyncStatusOverviewResponse",
+    "SyncTriggerRequest",
+    "SyncTriggerResponse",
     "SystemStatusResponse",
     "VerticalCatalogResponse",
     "VerticalLiveStatus",
