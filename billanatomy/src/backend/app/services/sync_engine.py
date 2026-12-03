@@ -16,7 +16,7 @@ from pymongo.errors import DuplicateKeyError
 from app.config import Settings, get_settings
 from app.models.bill import Bill
 from app.models.common import ensure_utc, utc_now
-from app.models.enums import ProcessedEmailStatus, SourceType, SyncStatus
+from app.models.enums import DetailLevel, ProcessedEmailStatus, SourceType, SyncStatus
 from app.models.oauth import OAuthCredential
 from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
 from app.models.sync_state import SyncState
@@ -30,6 +30,7 @@ from app.parsers.registry import (
 )
 from app.schemas.sync import (
     ProcessedEmailCounts,
+    SyncReparseResponse,
     SyncRunSummary,
     SyncStateResponse,
     SyncStatusOverviewResponse,
@@ -281,12 +282,21 @@ async def _upsert_processed_email(
         return concurrent
 
 
+def _should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
+    """Return True when a newly parsed bill offers richer detail than an existing record."""
+    if existing.detail_level != DetailLevel.FULL and candidate.detail_level == DetailLevel.FULL:
+        return True
+    if existing.detail_level == DetailLevel.TOTALS_ONLY and len(candidate.items) > len(existing.items):
+        return True
+    return False
+
+
 async def _persist_bill_from_parser(
     bill: Bill,
     *,
     gmail_message_id: str,
-) -> Bill:
-    """Attach source metadata and save a parser-extracted Bill idempotently."""
+) -> tuple[Bill, bool, bool]:
+    """Attach source metadata and save or upgrade a parser-extracted Bill idempotently."""
     bill.source_email_id = gmail_message_id
     if bill.source_type != SourceType.PDF:
         bill.source_type = SourceType.EMAIL
@@ -298,7 +308,11 @@ async def _persist_bill_from_parser(
 
     existing_by_email = await Bill.find_one(Bill.source_email_id == gmail_message_id)
     if existing_by_email is not None:
-        return existing_by_email
+        if _should_upgrade_existing_bill(existing_by_email, bill):
+            _apply_bill_upgrade(existing_by_email, bill)
+            await existing_by_email.save()
+            return existing_by_email, False, True
+        return existing_by_email, False, False
 
     if bill.order_ref:
         existing_by_order = await Bill.find_one(
@@ -308,10 +322,32 @@ async def _persist_bill_from_parser(
             }
         )
         if existing_by_order is not None:
-            return existing_by_order
+            if _should_upgrade_existing_bill(existing_by_order, bill):
+                _apply_bill_upgrade(existing_by_order, bill)
+                await existing_by_order.save()
+                return existing_by_order, False, True
+            return existing_by_order, False, False
 
     await bill.insert()
-    return bill
+    return bill, True, False
+
+
+def _apply_bill_upgrade(target: Bill, source: Bill) -> None:
+    """Copy richer extracted fields onto an existing lower-detail Bill."""
+    target.merchant_name = source.merchant_name
+    if source.canonical_merchant is not None:
+        target.canonical_merchant = source.canonical_merchant
+    target.order_date = source.order_date
+    target.items = source.items
+    target.charges = source.charges
+    target.discounts = source.discounts
+    target.total_paid = source.total_paid
+    if source.payment_method is not None:
+        target.payment_method = source.payment_method
+    target.detail_level = source.detail_level
+    target.metadata = {**target.metadata, **source.metadata}
+    target.parser_version = source.parser_version
+    target.parsed_at = source.parsed_at
 
 
 async def _try_parse_email_to_bill(
@@ -323,46 +359,77 @@ async def _try_parse_email_to_bill(
     html_content: str | None,
     text_content: str | None,
     gmail_message_id: str,
-) -> tuple[ProcessedEmailStatus, str | None, str | None, bool]:
+) -> tuple[ProcessedEmailStatus, str | None, str | None, bool, bool]:
     """Pass extracted email body to a registered service parser if available (PR 5+).
 
-    Returns (status, bill_id, error_or_reason, bill_created).
+    Returns (status, bill_id, error_or_reason, bill_created, bill_upgraded).
     """
     parser = get_parser(service_slug)
     if parser is None:
-        return ProcessedEmailStatus.PENDING, None, None, False
+        return ProcessedEmailStatus.PENDING, None, None, False, False
 
     if not await parser.can_parse(sender, subject):
+        logger.info(
+            "Skipped non-receipt email %s for service '%s' (subject=%r)",
+            gmail_message_id,
+            service_slug,
+            subject[:120],
+        )
         return (
             ProcessedEmailStatus.SKIPPED,
             None,
             f"Message did not match parser receipt rules for '{service_slug}'.",
             False,
+            False,
         )
 
     body_to_parse = html_content or text_content
     if not body_to_parse:
+        logger.warning(
+            "Failed parsing email %s for service '%s': empty HTML and plain-text body",
+            gmail_message_id,
+            service_slug,
+        )
         return (
             ProcessedEmailStatus.FAILED,
             None,
             "Email had neither HTML nor plain-text body to parse.",
             False,
+            False,
         )
 
     parsed_bill = await parser.parse(body_to_parse, subject, received_at)
     if parsed_bill is None:
+        logger.info(
+            "No bill data extracted from email %s by '%s' parser (subject=%r)",
+            gmail_message_id,
+            service_slug,
+            subject[:120],
+        )
         return (
             ProcessedEmailStatus.SKIPPED,
             None,
             f"No bill data extracted by '{service_slug}' parser.",
             False,
+            False,
         )
 
-    saved_bill = await _persist_bill_from_parser(
+    if parsed_bill.detail_level == DetailLevel.PARSED_NEEDS_CHECK:
+        logger.warning(
+            "Bill validation mismatch on email %s (%s): items=%.2f charges=%.2f upfront_discount=%.2f total_paid=%.2f",
+            gmail_message_id,
+            service_slug,
+            parsed_bill.items_subtotal,
+            parsed_bill.charges.total_charges,
+            parsed_bill.discounts.upfront_discount,
+            parsed_bill.total_paid,
+        )
+
+    saved_bill, created, upgraded = await _persist_bill_from_parser(
         parsed_bill,
         gmail_message_id=gmail_message_id,
     )
-    return ProcessedEmailStatus.PROCESSED, str(saved_bill.id), None, True
+    return ProcessedEmailStatus.PROCESSED, str(saved_bill.id), None, created, upgraded
 
 
 def _should_skip_existing_email(
@@ -378,6 +445,8 @@ def _should_skip_existing_email(
             from app.models.catalog import is_service_active
 
             if is_service_active(existing.service_detected):
+                if existing.raw_html is not None and get_parser(existing.service_detected) is not None:
+                    return True
                 return False
         return True
     if existing.status == ProcessedEmailStatus.PENDING:
@@ -414,7 +483,7 @@ async def _process_single_message(
             and (existing.raw_html or existing.raw_text)
             and get_parser(existing.service_detected) is not None
         ):
-            status, bill_id, note, created = await _try_parse_email_to_bill(
+            status, bill_id, note, created, _ = await _try_parse_email_to_bill(
                 service_slug=existing.service_detected,
                 sender=existing.sender,
                 subject=existing.subject,
@@ -546,7 +615,7 @@ async def _process_single_message(
     attachment_metas = [_to_attachment_meta(att) for att in extracted_attachments]
     has_pdf = any(att.is_pdf for att in attachment_metas)
 
-    email_status, bill_id, note, bill_created = await _try_parse_email_to_bill(
+    email_status, bill_id, note, bill_created, _ = await _try_parse_email_to_bill(
         service_slug=active_match.service,
         sender=headers.sender,
         subject=headers.subject,
@@ -656,15 +725,31 @@ async def _execute_sync_run(
                 candidate_ids = fallback_result.message_ids
                 target_history_id = fallback_result.latest_history_id
 
-        sync_state.current_run_total = len(candidate_ids)
-        await sync_state.save()
-
         existing_by_id: dict[str, ProcessedEmail] = {}
         if candidate_ids:
             existing_docs = await ProcessedEmail.find(
                 {"gmail_message_id": {"$in": candidate_ids}}
             ).to_list()
             existing_by_id = {doc.gmail_message_id: doc for doc in existing_docs}
+
+        if not has_custom_query:
+            seen_candidate_ids = set(candidate_ids)
+            pending_backlog = await ProcessedEmail.find(
+                {"status": ProcessedEmailStatus.PENDING.value}
+            ).to_list()
+            for doc in pending_backlog:
+                if (
+                    doc.gmail_message_id not in seen_candidate_ids
+                    and doc.service_detected
+                    and (doc.raw_html or doc.raw_text)
+                    and get_parser(doc.service_detected) is not None
+                ):
+                    candidate_ids.append(doc.gmail_message_id)
+                    seen_candidate_ids.add(doc.gmail_message_id)
+                    existing_by_id[doc.gmail_message_id] = doc
+
+        sync_state.current_run_total = len(candidate_ids)
+        await sync_state.save()
 
         download_pdfs = _is_pdf_parser_available()
         unsaved_skips = 0
@@ -990,3 +1075,97 @@ async def get_processed_email_by_id(
             ProcessedEmail.gmail_message_id == email_id.strip()
         )
     return None
+
+
+async def reparse_stored_emails(
+    *,
+    service: str | None = None,
+    include_failed: bool = False,
+    include_skipped: bool = False,
+    limit: int = 200,
+) -> SyncReparseResponse:
+    """Re-run registered HTML parsers over stored ProcessedEmail payloads without Gmail calls."""
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+
+    active_task = _active_sync_tasks.get(GMAIL_SYNC_SOURCE)
+    if active_task is not None and not active_task.done():
+        raise SyncAlreadyRunningError("Cannot reparse while a Gmail sync run is in progress.")
+
+    statuses = [ProcessedEmailStatus.PENDING.value]
+    if include_failed:
+        statuses.append(ProcessedEmailStatus.FAILED.value)
+    if include_skipped:
+        statuses.append(ProcessedEmailStatus.SKIPPED.value)
+
+    query: dict[str, Any] = {"status": {"$in": statuses}}
+    if service is not None and service.strip():
+        query["service_detected"] = service.strip().lower()
+
+    candidates = (
+        await ProcessedEmail.find(query)
+        .sort(("received_at", SortDirection.DESCENDING))
+        .limit(limit)
+        .to_list()
+    )
+
+    evaluated = 0
+    processed = 0
+    bills_created = 0
+    bills_upgraded = 0
+    skipped = 0
+    failed = 0
+
+    for doc in candidates:
+        service_slug = doc.service_detected
+        if not service_slug or get_parser(service_slug) is None:
+            continue
+        if not doc.raw_html and not doc.raw_text:
+            continue
+
+        evaluated += 1
+        try:
+            status, bill_id, note, created, upgraded = await _try_parse_email_to_bill(
+                service_slug=service_slug,
+                sender=doc.sender,
+                subject=doc.subject,
+                received_at=doc.received_at,
+                html_content=doc.raw_html,
+                text_content=doc.raw_text,
+                gmail_message_id=doc.gmail_message_id,
+            )
+            doc.status = status
+            doc.bill_id = bill_id
+            doc.error = note
+            await doc.save()
+
+            if status == ProcessedEmailStatus.PROCESSED:
+                processed += 1
+                if created:
+                    bills_created += 1
+                if upgraded:
+                    bills_upgraded += 1
+            elif status == ProcessedEmailStatus.SKIPPED:
+                skipped += 1
+            elif status == ProcessedEmailStatus.FAILED:
+                failed += 1
+        except Exception as exc:
+            logger.exception("Failed reparsing stored email '%s': %s", doc.gmail_message_id, exc)
+            doc.status = ProcessedEmailStatus.FAILED
+            doc.error = str(exc)[:1950]
+            await doc.save()
+            failed += 1
+
+    return SyncReparseResponse(
+        evaluated=evaluated,
+        processed=processed,
+        bills_created=bills_created,
+        bills_upgraded=bills_upgraded,
+        skipped=skipped,
+        failed=failed,
+        message=(
+            f"Reparsed {evaluated} stored email(s): {processed} processed, "
+            f"{bills_created} bills created, {bills_upgraded} upgraded, "
+            f"{skipped} skipped, {failed} failed."
+        ),
+    )

@@ -53,7 +53,7 @@ Venue, event type, ticket price, convenience fee, taxes, total, booking ID (stor
 ---
 
 ## Acceptance Criteria
-- [ ] Each parser extracts data from sample emails
-- [ ] Bill validation catches mismatches
-- [ ] Registry routes emails to correct parser
-- [ ] Failed parses logged with email ID
+- [x] Each parser extracts data from sample emails
+- [x] Bill validation catches mismatches
+- [x] Registry routes emails to correct parser
+- [x] Failed parses logged with email ID

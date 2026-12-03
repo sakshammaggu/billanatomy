@@ -30,7 +30,7 @@ from app.models import (
     SyncState,
     SyncStatus,
 )
-from app.parsers.registry import register_parser, unregister_parser
+from app.parsers.registry import register_default_parsers, register_parser, unregister_parser
 from app.services import gmail as gmail_service
 from app.services import sync_engine
 from app.utils.crypto import encrypt_secret
@@ -360,7 +360,8 @@ async def test_initial_backfill_and_incremental_history_sync(
     assert body["summary"]["mode"] == "initial"
     assert body["summary"]["total"] == 2
     assert body["summary"]["processed"] == 2
-    assert body["summary"]["pending_parse"] == 2
+    assert body["summary"]["pending_parse"] == 0
+    assert body["summary"]["bills_created"] == 2
     assert body["summary"]["failed"] == 0
     assert body["summary"]["skipped"] == 0
     assert body["sync_state"]["last_history_id"] == "5000"
@@ -370,7 +371,7 @@ async def test_initial_backfill_and_incremental_history_sync(
     assert "newer_than:180d" in fake_gmail.list_queries[0]
 
     # When pdf_parser is present (PR 6+), PDFs are downloaded and SHA-256 hashed;
-    # in PR 4 without pdf_parser, attachment metadata is recorded without extra PDF download calls.
+    # in PR 4/5 without pdf_parser, attachment metadata is recorded without extra PDF download calls.
     monkeypatch.setattr(sync_engine, "_is_pdf_parser_available", lambda: True)
     re_backfill = await client.post(
         "/api/sync/trigger",
@@ -394,13 +395,14 @@ async def test_initial_backfill_and_incremental_history_sync(
     detail_resp = await client.get("/api/sync/emails/msg-zom-1")
     assert detail_resp.status_code == 200
     assert detail_resp.json()["raw_html"] == zomato_html
-    assert detail_resp.json()["status"] == "pending"
+    assert detail_resp.json()["status"] == "processed"
+    assert detail_resp.json()["bill_id"] is not None
 
     # Second run uses incremental historyId=5000:
     # - ignores already-synced msg-zom-1 (idempotency)
     # - skips personal email without storing HTML/snippet
     # - skips Wave 2 Swiggy email (service_detected="swiggy")
-    # - ingests new Blinkit receipt & updates historyId=5042
+    # - ingests and parses new Blinkit receipt & updates historyId=5042
     fake_gmail.history_latest_id = "5042"
     fake_gmail.history_entries = [
         {
@@ -438,11 +440,19 @@ async def test_initial_backfill_and_incremental_history_sync(
     assert inc_data["summary"]["mode"] == "incremental"
     assert inc_data["summary"]["total"] == 4
     assert inc_data["summary"]["processed"] == 1
+    assert inc_data["summary"]["bills_created"] == 1
     assert inc_data["summary"]["skipped"] == 3
     assert inc_data["summary"]["already_synced_skipped"] == 1
     assert inc_data["sync_state"]["last_history_id"] == "5042"
     assert inc_data["sync_state"]["total_emails_processed"] == 3
     assert fake_gmail.history_calls == ["5000"]
+
+    created_bills = await Bill.find_all().to_list()
+    assert {b.source_service: b.total_paid for b in created_bills} == {
+        "zomato": 420.0,
+        "uber": 245.0,
+        "blinkit": 310.0,
+    }
 
     # Personal email never leaked raw_html or raw_snippet into MongoDB
     personal_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-personal-1")
@@ -524,9 +534,11 @@ async def test_expired_history_falls_back_to_backfill_and_errors_do_not_halt_syn
     retry_resp = await client.post("/api/sync/trigger", json={"retry_failed": True})
     assert retry_resp.status_code == 200
     assert retry_resp.json()["summary"]["processed"] == 1
+    assert retry_resp.json()["summary"]["bills_created"] == 1
     recovered = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-bad")
     assert recovered is not None
-    assert recovered.status == ProcessedEmailStatus.PENDING
+    assert recovered.status == ProcessedEmailStatus.PROCESSED
+    assert recovered.bill_id is not None
     assert recovered.raw_html == "<html>Recovered ₹199</html>"
 
 
@@ -599,6 +611,7 @@ async def test_registered_parser_creates_bill_and_marks_processed(
         assert bills[0].source_email_id == "msg-parse-1"
     finally:
         unregister_parser("zomato")
+        register_default_parsers()
 
 
 async def test_concurrent_sync_lock_and_background_execution(
@@ -664,3 +677,84 @@ async def test_cancelled_sync_resets_sync_state_lock(
     assert state_after is not None
     assert state_after.status == SyncStatus.IDLE
     assert "interrupted" in (state_after.last_error or "").lower()
+
+
+async def test_pending_backlog_drained_on_sync_and_offline_reparse_endpoint(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stored PENDING emails drain automatically on sync and via POST /api/sync/reparse."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    await ProcessedEmail(
+        gmail_message_id="msg-pending-zom",
+        sender="Zomato <no-reply@zomato.com>",
+        subject="Your Zomato order from Biryani Blues",
+        received_at=datetime(2026, 12, 1, 14, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PENDING,
+        service_detected="zomato",
+        raw_html="<html><body><p>Biryani Blues</p><p>Order ID: ZOM-5551</p><p>Grand Total ₹420</p></body></html>",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-pending-promo",
+        sender="Zomato <no-reply@zomato.com>",
+        subject="Flat 60% OFF cravings tonight!",
+        received_at=datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PENDING,
+        service_detected="zomato",
+        raw_html="<html><body><p>Use code CRAVE60</p></body></html>",
+    ).insert()
+
+    # Offline /api/sync/reparse parses stored pending emails without Gmail calls
+    reparse_resp = await client.post("/api/sync/reparse", json={"service": "zomato"})
+    assert reparse_resp.status_code == 200
+    reparse_data = reparse_resp.json()
+    assert reparse_data["evaluated"] == 2
+    assert reparse_data["processed"] == 1
+    assert reparse_data["bills_created"] == 1
+    assert reparse_data["skipped"] == 1
+
+    bills = await Bill.find_all().to_list()
+    assert len(bills) == 1
+    assert bills[0].order_ref == "ZOM-5551"
+    assert bills[0].detail_level == DetailLevel.TOTALS_ONLY
+
+    # Insert another PENDING email and verify normal incremental sync drains it + upgrades order_ref if FULL
+    await ProcessedEmail(
+        gmail_message_id="msg-pending-zom-full",
+        sender="Zomato <order@zomato.com>",
+        subject="Invoice for your Zomato order from Biryani Blues",
+        received_at=datetime(2026, 12, 1, 14, 5, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PENDING,
+        service_detected="zomato",
+        raw_html=(
+            "<html><body><h2>Biryani Blues</h2><p>Order ID: ZOM-5551</p>"
+            "<table><tr><th>Item</th><th>Qty</th><th>Amount</th></tr>"
+            "<tr><td>Hyderabadi Biryani</td><td>1</td><td>₹380.00</td></tr>"
+            "<tr><td>Delivery Fee</td><td>₹25.00</td></tr>"
+            "<tr><td>Taxes</td><td>₹15.00</td></tr>"
+            "<tr><td>Grand Total</td><td>₹420.00</td></tr></table></body></html>"
+        ),
+    ).insert()
+
+    sync_doc = await SyncState.find_one(SyncState.source == "gmail")
+    assert sync_doc is not None
+    sync_doc.last_history_id = "6000"
+    await sync_doc.save()
+
+    fake_gmail = FakeGmailResource(profile_history_id="6001", history_entries=[], history_latest_id="6001")
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    inc_resp = await client.post("/api/sync/trigger")
+    assert inc_resp.status_code == 200
+    assert inc_resp.json()["summary"]["total"] == 1
+    assert inc_resp.json()["summary"]["processed"] == 1
+    assert inc_resp.json()["summary"]["bills_created"] == 0  # upgraded existing ZOM-5551
+
+    upgraded_bills = await Bill.find_all().to_list()
+    assert len(upgraded_bills) == 1
+    assert upgraded_bills[0].detail_level == DetailLevel.FULL
+    assert len(upgraded_bills[0].items) == 1
+    assert upgraded_bills[0].charges.delivery_fee == 25.0

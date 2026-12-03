@@ -163,3 +163,28 @@ class SyncStatusOverviewResponse(BaseModel):
     known_senders_count: int = Field(default=0, ge=0)
     sync_state: SyncStateResponse | None = None
     email_counts: ProcessedEmailCounts = Field(default_factory=ProcessedEmailCounts)
+
+
+class SyncReparseRequest(BaseModel):
+    """Parameters for re-running registered parsers over stored ProcessedEmail bodies."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    service: str | None = Field(default=None, max_length=64)
+    include_failed: bool = False
+    include_skipped: bool = False
+    limit: int = Field(default=200, ge=1, le=1000)
+
+
+class SyncReparseResponse(BaseModel):
+    """Summary of offline re-parsing over stored ProcessedEmail documents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    evaluated: int = Field(default=0, ge=0)
+    processed: int = Field(default=0, ge=0)
+    bills_created: int = Field(default=0, ge=0)
+    bills_upgraded: int = Field(default=0, ge=0)
+    skipped: int = Field(default=0, ge=0)
+    failed: int = Field(default=0, ge=0)
+    message: str
