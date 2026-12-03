@@ -1,0 +1,666 @@
+"""End-to-end integration tests for Gmail sync engine and /api/sync endpoints."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+from beanie import init_beanie
+from cryptography.fernet import Fernet
+from googleapiclient.errors import HttpError
+import httplib2
+import httpx
+import pytest
+
+from app.config import Settings
+from app.database import DatabaseManager
+from app.main import create_app
+from app.models import (
+    DOCUMENT_MODELS,
+    Bill,
+    BillItem,
+    DetailLevel,
+    OAuthCredential,
+    ProcessedEmail,
+    ProcessedEmailStatus,
+    SourceType,
+    SyncState,
+    SyncStatus,
+)
+from app.parsers.registry import register_parser, unregister_parser
+from app.services import gmail as gmail_service
+from app.services import sync_engine
+from app.utils.crypto import encrypt_secret
+from tests.fake_mongo import InMemoryAsyncDatabase
+
+
+def _b64url(data: str | bytes) -> str:
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _http_404() -> HttpError:
+    return HttpError(
+        resp=httplib2.Response({"status": "404"}),
+        content=b'{"error": {"code": 404, "errors": [{"reason": "notFound"}]}}',
+    )
+
+
+class FakeGmailResource:
+    """In-memory fake matching the googleapiclient Gmail v1 Resource surface."""
+
+    def __init__(
+        self,
+        *,
+        profile_history_id: str = "1000",
+        initial_ids: list[str] | None = None,
+        history_entries: list[dict[str, Any]] | None = None,
+        history_latest_id: str | None = None,
+        history_expired: bool = False,
+        messages: dict[str, dict[str, Any]] | None = None,
+        attachments: dict[tuple[str, str], bytes] | None = None,
+        error_on_message: dict[str, Exception] | None = None,
+    ) -> None:
+        self.profile_history_id = profile_history_id
+        self.initial_ids = list(initial_ids or [])
+        self.history_entries = list(history_entries or [])
+        self.history_latest_id = history_latest_id or profile_history_id
+        self.history_expired = history_expired
+        self.messages = dict(messages or {})
+        self.attachments = dict(attachments or {})
+        self.error_on_message = dict(error_on_message or {})
+        self.list_queries: list[str] = []
+        self.history_calls: list[str] = []
+        self.get_calls: list[tuple[str, str]] = []
+
+    def users(self) -> _FakeUsersNamespace:
+        return _FakeUsersNamespace(self)
+
+
+class _FakeReq:
+    def __init__(self, fn: Any) -> None:
+        self._fn = fn
+
+    def execute(self) -> Any:
+        return self._fn()
+
+
+class _FakeUsersNamespace:
+    def __init__(self, root: FakeGmailResource) -> None:
+        self._root = root
+
+    def getProfile(self, userId: str = "me") -> _FakeReq:
+        return _FakeReq(
+            lambda: {
+                "emailAddress": "shopper@gmail.com",
+                "historyId": self._root.profile_history_id,
+            }
+        )
+
+    def messages(self) -> _FakeMessagesNamespace:
+        return _FakeMessagesNamespace(self._root)
+
+    def history(self) -> _FakeHistoryNamespace:
+        return _FakeHistoryNamespace(self._root)
+
+
+class _FakeMessagesNamespace:
+    def __init__(self, root: FakeGmailResource) -> None:
+        self._root = root
+
+    def list(self, **kwargs: Any) -> _FakeReq:
+        self._root.list_queries.append(str(kwargs.get("q", "")))
+        max_results = int(kwargs.get("maxResults") or 100)
+        return _FakeReq(
+            lambda: {
+                "messages": [{"id": mid} for mid in self._root.initial_ids[:max_results]]
+            }
+        )
+
+    def get(self, *, id: str, format: str = "full", **_: Any) -> _FakeReq:
+        self._root.get_calls.append((id, format))
+
+        def _fetch() -> dict[str, Any]:
+            if id in self._root.error_on_message:
+                raise self._root.error_on_message[id]
+            if id not in self._root.messages:
+                raise _http_404()
+            msg = dict(self._root.messages[id])
+            if format == "metadata":
+                payload = msg.get("payload") or {}
+                return {
+                    "id": msg["id"],
+                    "threadId": msg.get("threadId"),
+                    "historyId": msg.get("historyId"),
+                    "internalDate": msg.get("internalDate"),
+                    "payload": {"headers": payload.get("headers", [])},
+                }
+            return msg
+
+        return _FakeReq(_fetch)
+
+    def attachments(self) -> _FakeAttachmentsNamespace:
+        return _FakeAttachmentsNamespace(self._root)
+
+
+class _FakeAttachmentsNamespace:
+    def __init__(self, root: FakeGmailResource) -> None:
+        self._root = root
+
+    def get(self, *, messageId: str, id: str, **_: Any) -> _FakeReq:
+        def _fetch() -> dict[str, Any]:
+            raw = self._root.attachments.get((messageId, id), b"")
+            return {"data": _b64url(raw), "size": len(raw)}
+
+        return _FakeReq(_fetch)
+
+
+class _FakeHistoryNamespace:
+    def __init__(self, root: FakeGmailResource) -> None:
+        self._root = root
+
+    def list(self, *, startHistoryId: str, **_: Any) -> _FakeReq:
+        self._root.history_calls.append(startHistoryId)
+
+        def _fetch() -> dict[str, Any]:
+            if self._root.history_expired:
+                raise _http_404()
+            return {
+                "historyId": self._root.history_latest_id,
+                "history": self._root.history_entries,
+            }
+
+        return _FakeReq(_fetch)
+
+
+def _make_message(
+    msg_id: str,
+    *,
+    sender: str,
+    subject: str,
+    html: str | None = None,
+    text: str | None = None,
+    pdf_filename: str | None = None,
+    pdf_attachment_id: str | None = None,
+    snippet: str = "Order summary snippet",
+    history_id: str = "1001",
+) -> dict[str, Any]:
+    parts: list[dict[str, Any]] = []
+    if text:
+        parts.append(
+            {
+                "mimeType": "text/plain",
+                "headers": [{"name": "Content-Type", "value": "text/plain; charset=utf-8"}],
+                "body": {"data": _b64url(text)},
+            }
+        )
+    if html:
+        parts.append(
+            {
+                "mimeType": "text/html",
+                "headers": [{"name": "Content-Type", "value": "text/html; charset=utf-8"}],
+                "body": {"data": _b64url(html)},
+            }
+        )
+    if pdf_filename:
+        parts.append(
+            {
+                "mimeType": "application/pdf",
+                "filename": pdf_filename,
+                "headers": [
+                    {
+                        "name": "Content-Disposition",
+                        "value": f'attachment; filename="{pdf_filename}"',
+                    }
+                ],
+                "body": {"attachmentId": pdf_attachment_id or "att-1", "size": 42},
+            }
+        )
+
+    return {
+        "id": msg_id,
+        "threadId": f"thread-{msg_id}",
+        "historyId": history_id,
+        "snippet": snippet,
+        "internalDate": "1764595200000",
+        "payload": {
+            "mimeType": "multipart/mixed",
+            "headers": [
+                {"name": "From", "value": sender},
+                {"name": "Subject", "value": subject},
+                {"name": "Date", "value": "Tue, 01 Dec 2026 14:00:00 +0000"},
+            ],
+            "parts": parts,
+        },
+    }
+
+
+@pytest.fixture
+def sync_settings() -> Settings:
+    """Return isolated Settings with zero retry/batch sleep for fast sync tests."""
+    return Settings(
+        _env_file=None,
+        environment="development",
+        google_client_id="sync-cid.apps.googleusercontent.com",
+        google_client_secret="sync-csec",
+        google_redirect_uri="http://localhost:8000/api/auth/google/callback",
+        token_encryption_key=Fernet.generate_key().decode("ascii"),
+        jwt_secret="sync-jwt-secret",
+        sync_gmail_batch_delay_seconds=0.0,
+        sync_max_retries=1,
+    )
+
+
+@pytest.fixture
+async def sync_db() -> InMemoryAsyncDatabase:
+    """Initialize Beanie ODM against an isolated in-memory database."""
+    db = InMemoryAsyncDatabase()
+    await init_beanie(database=db, document_models=DOCUMENT_MODELS)  # type: ignore[arg-type]
+    return db
+
+
+@pytest.fixture
+async def sync_client(
+    sync_settings: Settings,
+    sync_db: InMemoryAsyncDatabase,
+) -> tuple[httpx.AsyncClient, DatabaseManager]:
+    """Yield an async httpx client bound to FastAPI with initialized Beanie ODM."""
+    manager = DatabaseManager()
+    manager._database = sync_db  # type: ignore[assignment]
+    manager._beanie_initialized = True
+    manager.connect = AsyncMock(return_value=sync_db)  # type: ignore[method-assign]
+    manager.disconnect = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    manager.ping = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+    app = create_app(sync_settings, manager=manager)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        yield client, manager
+
+
+async def _connect_gmail_in_db(settings: Settings, email: str = "shopper@gmail.com") -> None:
+    await OAuthCredential(
+        provider="google_gmail",
+        account_email=email,
+        encrypted_refresh_token=encrypt_secret("refresh-sync-tok", settings),
+        encrypted_access_token=encrypt_secret("access-sync-tok", settings),
+        token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+        scopes=[gmail_service.GMAIL_READONLY_SCOPE],
+    ).insert()
+    await SyncState(source="gmail", account_email=email).insert()
+
+
+async def test_sync_requires_db_and_gmail_connection(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """POST /api/sync/trigger rejects disconnected Gmail (400) and offline MongoDB (503)."""
+    client, manager = sync_client
+
+    status_resp = await client.get("/api/sync/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["gmail_connected"] is False
+    assert status_resp.json()["active_services"] == ["zomato", "uber", "blinkit", "district"]
+
+    unconnected = await client.post("/api/sync/trigger")
+    assert unconnected.status_code == 400
+    assert "not connected" in unconnected.json()["detail"].lower()
+
+    manager.ping = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    db_down = await client.post("/api/sync/trigger")
+    assert db_down.status_code == 503
+
+
+async def test_initial_backfill_and_incremental_history_sync(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Initial sync stores HTML/PDF metadata and historyId; incremental sync skips non-receipts and Wave 2."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    zomato_html = "<html><body><p>Biryani Blues ₹420</p></body></html>"
+    uber_pdf = b"%PDF-1.4 uber invoice"
+    fake_gmail = FakeGmailResource(
+        profile_history_id="5000",
+        initial_ids=["msg-zom-1", "msg-uber-1"],
+        messages={
+            "msg-zom-1": _make_message(
+                "msg-zom-1",
+                sender="Zomato <no-reply@zomato.com>",
+                subject="Your Zomato order from Biryani Blues",
+                html=zomato_html,
+                text="Biryani Blues 420",
+            ),
+            "msg-uber-1": _make_message(
+                "msg-uber-1",
+                sender="Uber Receipts <noreply@uber.com>",
+                subject="Your Wednesday morning trip with Uber",
+                html="<html><body>Trip ₹245</body></html>",
+                pdf_filename="uber_trip_receipt.pdf",
+                pdf_attachment_id="att-uber-1",
+            ),
+        },
+        attachments={("msg-uber-1", "att-uber-1"): uber_pdf},
+    )
+    monkeypatch.setattr(
+        sync_engine,
+        "build_gmail_service",
+        AsyncMock(return_value=fake_gmail),
+    )
+
+    resp = await client.post("/api/sync/trigger", json={"max_results": 50, "days_back": 180})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["summary"]["mode"] == "initial"
+    assert body["summary"]["total"] == 2
+    assert body["summary"]["processed"] == 2
+    assert body["summary"]["pending_parse"] == 2
+    assert body["summary"]["failed"] == 0
+    assert body["summary"]["skipped"] == 0
+    assert body["sync_state"]["last_history_id"] == "5000"
+    assert body["sync_state"]["total_emails_processed"] == 2
+    assert body["sync_state"]["status"] == "idle"
+    assert "no-reply@zomato.com" in fake_gmail.list_queries[0]
+    assert "newer_than:180d" in fake_gmail.list_queries[0]
+
+    # When pdf_parser is present (PR 6+), PDFs are downloaded and SHA-256 hashed;
+    # in PR 4 without pdf_parser, attachment metadata is recorded without extra PDF download calls.
+    monkeypatch.setattr(sync_engine, "_is_pdf_parser_available", lambda: True)
+    re_backfill = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "max_results": 50},
+    )
+    assert re_backfill.status_code == 200
+    assert re_backfill.json()["summary"]["already_synced_skipped"] == 2
+
+    # List endpoint omits heavy raw_html; detail endpoint includes raw_html and attachment metadata
+    list_resp = await client.get("/api/sync/emails", params={"has_pdf": True})
+    assert list_resp.status_code == 200
+    list_data = list_resp.json()
+    assert list_data["total"] == 1
+    uber_item = list_data["items"][0]
+    assert uber_item["gmail_message_id"] == "msg-uber-1"
+    assert uber_item["has_pdf_attachment"] is True
+    assert uber_item["has_html"] is True
+    assert "raw_html" not in uber_item
+    assert uber_item["attachments"][0]["filename"] == "uber_trip_receipt.pdf"
+
+    detail_resp = await client.get("/api/sync/emails/msg-zom-1")
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["raw_html"] == zomato_html
+    assert detail_resp.json()["status"] == "pending"
+
+    # Second run uses incremental historyId=5000:
+    # - ignores already-synced msg-zom-1 (idempotency)
+    # - skips personal email without storing HTML/snippet
+    # - skips Wave 2 Swiggy email (service_detected="swiggy")
+    # - ingests new Blinkit receipt & updates historyId=5042
+    fake_gmail.history_latest_id = "5042"
+    fake_gmail.history_entries = [
+        {
+            "messagesAdded": [
+                {"message": {"id": "msg-zom-1", "labelIds": ["INBOX"]}},
+                {"message": {"id": "msg-personal-1", "labelIds": ["INBOX"]}},
+                {"message": {"id": "msg-swiggy-1", "labelIds": ["INBOX"]}},
+                {"message": {"id": "msg-blinkit-1", "labelIds": ["INBOX"]}},
+            ]
+        }
+    ]
+    fake_gmail.messages["msg-personal-1"] = _make_message(
+        "msg-personal-1",
+        sender="Alice <alice@example.com>",
+        subject="Dinner plans?",
+        html="<html>Private message</html>",
+        snippet="Private personal snippet",
+    )
+    fake_gmail.messages["msg-swiggy-1"] = _make_message(
+        "msg-swiggy-1",
+        sender="Swiggy <noreply@swiggy.in>",
+        subject="Your Swiggy order is delivered",
+        html="<html>Swiggy HTML</html>",
+    )
+    fake_gmail.messages["msg-blinkit-1"] = _make_message(
+        "msg-blinkit-1",
+        sender="Blinkit <no-reply@blinkit.com>",
+        subject="Your Blinkit order invoice",
+        html="<html>Blinkit groceries ₹310</html>",
+    )
+
+    inc_resp = await client.post("/api/sync/trigger")
+    assert inc_resp.status_code == 200
+    inc_data = inc_resp.json()
+    assert inc_data["summary"]["mode"] == "incremental"
+    assert inc_data["summary"]["total"] == 4
+    assert inc_data["summary"]["processed"] == 1
+    assert inc_data["summary"]["skipped"] == 3
+    assert inc_data["summary"]["already_synced_skipped"] == 1
+    assert inc_data["sync_state"]["last_history_id"] == "5042"
+    assert inc_data["sync_state"]["total_emails_processed"] == 3
+    assert fake_gmail.history_calls == ["5000"]
+
+    # Personal email never leaked raw_html or raw_snippet into MongoDB
+    personal_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-personal-1")
+    assert personal_doc is not None
+    assert personal_doc.status == ProcessedEmailStatus.SKIPPED
+    assert personal_doc.raw_html is None
+    assert personal_doc.raw_snippet is None
+
+    swiggy_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-swiggy-1")
+    assert swiggy_doc is not None
+    assert swiggy_doc.status == ProcessedEmailStatus.SKIPPED
+    assert swiggy_doc.service_detected == "swiggy"
+    assert swiggy_doc.raw_html is None
+
+
+async def test_expired_history_falls_back_to_backfill_and_errors_do_not_halt_sync(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale historyId falls back cleanly; per-email failures are logged/retried without halting."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    sync_doc = await SyncState.find_one(SyncState.source == "gmail")
+    assert sync_doc is not None
+    sync_doc.last_history_id = "100"
+    await sync_doc.save()
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9001",
+        initial_ids=["msg-bad", "msg-vanished", "msg-good"],
+        history_expired=True,
+        messages={
+            "msg-good": _make_message(
+                "msg-good",
+                sender="District <noreply@district.in>",
+                subject="Your District booking confirmation",
+                html="<html>Ticket ₹650</html>",
+            )
+        },
+        error_on_message={"msg-bad": RuntimeError("Corrupted MIME stream")},
+    )
+    monkeypatch.setattr(
+        sync_engine,
+        "build_gmail_service",
+        AsyncMock(return_value=fake_gmail),
+    )
+
+    resp = await client.post("/api/sync/trigger")
+    assert resp.status_code == 200
+    summary = resp.json()["summary"]
+    assert summary["mode"] == "fallback_backfill"
+    assert summary["total"] == 3
+    assert summary["processed"] == 1
+    assert summary["failed"] == 1
+    assert summary["skipped"] == 1
+    assert resp.json()["sync_state"]["last_history_id"] == "9001"
+
+    failed_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-bad")
+    assert failed_doc is not None
+    assert failed_doc.status == ProcessedEmailStatus.FAILED
+    assert "Corrupted MIME stream" in (failed_doc.error or "")
+
+    # Next incremental run doesn't fail on msg-bad if retry_failed retries via force_full_backfill
+    fake_gmail.history_expired = False
+    fake_gmail.history_entries = [
+        {"messagesAdded": [{"message": {"id": "msg-bad", "labelIds": ["INBOX"]}}]}
+    ]
+    fake_gmail.history_latest_id = "9002"
+    fake_gmail.error_on_message.pop("msg-bad")
+    fake_gmail.messages["msg-bad"] = _make_message(
+        "msg-bad",
+        sender="Zomato <order@zomato.com>",
+        subject="Recovered Zomato receipt",
+        html="<html>Recovered ₹199</html>",
+    )
+
+    retry_resp = await client.post("/api/sync/trigger", json={"retry_failed": True})
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["summary"]["processed"] == 1
+    recovered = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-bad")
+    assert recovered is not None
+    assert recovered.status == ProcessedEmailStatus.PENDING
+    assert recovered.raw_html == "<html>Recovered ₹199</html>"
+
+
+async def test_registered_parser_creates_bill_and_marks_processed(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a parser is registered in PARSER_REGISTRY, sync creates Bill and marks email PROCESSED."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    class _MockZomatoParser:
+        service_name = "zomato"
+        vertical = "food"
+
+        async def can_parse(self, sender: str, subject: str) -> bool:
+            return True
+
+        async def parse(
+            self, html_content: str, subject: str, received_at: datetime
+        ) -> Bill | None:
+            return Bill(
+                source_service="zomato",
+                vertical="food",
+                order_ref="ZOM-9988",
+                merchant_name="Biryani Blues",
+                order_date=received_at,
+                items=[BillItem(name="Biryani", quantity=1, unit_price=350.0, line_total=350.0)],
+                total_paid=350.0,
+                detail_level=DetailLevel.FULL,
+                source_type=SourceType.EMAIL,
+            )
+
+    register_parser(_MockZomatoParser())
+    try:
+        fake_gmail = FakeGmailResource(
+            profile_history_id="3001",
+            initial_ids=["msg-parse-1"],
+            messages={
+                "msg-parse-1": _make_message(
+                    "msg-parse-1",
+                    sender="Zomato <no-reply@zomato.com>",
+                    subject="Your Zomato order #ZOM-9988",
+                    html="<html>Biryani ₹350</html>",
+                )
+            },
+        )
+        monkeypatch.setattr(
+            sync_engine,
+            "build_gmail_service",
+            AsyncMock(return_value=fake_gmail),
+        )
+
+        resp = await client.post("/api/sync/trigger")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["summary"]["processed"] == 1
+        assert data["summary"]["bills_created"] == 1
+        assert data["summary"]["pending_parse"] == 0
+
+        stored_email = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-parse-1")
+        assert stored_email is not None
+        assert stored_email.status == ProcessedEmailStatus.PROCESSED
+        assert stored_email.bill_id is not None
+
+        bills = await Bill.find_all().to_list()
+        assert len(bills) == 1
+        assert bills[0].order_ref == "ZOM-9988"
+        assert bills[0].source_email_id == "msg-parse-1"
+    finally:
+        unregister_parser("zomato")
+
+
+async def test_concurrent_sync_lock_and_background_execution(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Active sync lock returns 409 Conflict; stale lock recovers; background mode returns 202."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    sync_doc = await SyncState.find_one(SyncState.source == "gmail")
+    assert sync_doc is not None
+    sync_doc.status = SyncStatus.SYNCING
+    await sync_doc.save()
+
+    fake_gmail = FakeGmailResource(profile_history_id="4001", initial_ids=[])
+    monkeypatch.setattr(
+        sync_engine,
+        "build_gmail_service",
+        AsyncMock(return_value=fake_gmail),
+    )
+
+    conflict = await client.post("/api/sync/trigger")
+    assert conflict.status_code == 409
+
+    # Mark lock stale beyond sync_stale_lock_seconds -> reclaimed cleanly
+    sync_doc.updated_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    await SyncState.get_pymongo_collection().update_one(
+        {"_id": sync_doc.id},
+        {"$set": {"updated_at": sync_doc.updated_at}},
+    )
+
+    bg_resp = await client.post("/api/sync/trigger", json={"background": True})
+    assert bg_resp.status_code == 202
+    assert bg_resp.json()["summary"]["mode"] == "background"
+
+    # Let background task finish cleanly
+    await asyncio.sleep(0.05)
+    await sync_engine.shutdown_sync_tasks()
+
+    status_after = await client.get("/api/sync/status")
+    assert status_after.status_code == 200
+    assert status_after.json()["is_syncing"] is False
+    assert status_after.json()["sync_state"]["last_history_id"] == "4001"
+
+
+async def test_cancelled_sync_resets_sync_state_lock(
+    sync_db: InMemoryAsyncDatabase,
+    sync_settings: Settings,
+) -> None:
+    """Cancelling an in-flight sync releases SyncState.status back to IDLE."""
+    await _connect_gmail_in_db(sync_settings)
+
+    class _SlowGmail(FakeGmailResource):
+        def users(self) -> Any:
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await sync_engine.run_sync(sync_settings, gmail_service=_SlowGmail())
+
+    state_after = await SyncState.find_one(SyncState.source == "gmail")
+    assert state_after is not None
+    assert state_after.status == SyncStatus.IDLE
+    assert "interrupted" in (state_after.last_error or "").lower()

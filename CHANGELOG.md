@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- **PR 4 — Email Sync Engine**
+  - Added `app/parsers/registry.py` backed by `SERVICE_CATALOG`, deriving Wave 1 active senders (`zomato`, `uber`, `blinkit`, `district`) while keeping Wave 2 (`swiggy`, `rapido`, `bookmyshow`) disabled (`coming_soon`), plus `classify_email`, `build_gmail_sender_query`, and parser registration hooks for PR 5.
+  - Extended `ProcessedEmail` (`app/models/processed_email.py`) and sync DTOs (`app/schemas/sync.py`) with `EmailAttachmentMeta`, `history_id`, `raw_html`, `raw_text`, `SyncTriggerRequest`, `SyncTriggerResponse`, `SyncStatusOverviewResponse`, and `ProcessedEmailDetailResponse`.
+  - Extended `app/services/gmail.py` with retry/backoff-protected Gmail API helpers: `get_gmail_profile`, `fetch_emails_initial`, `fetch_emails_since` (`historyId` incremental sync + `GmailHistoryExpiredError` detection), `get_email_content`, `parse_email_headers`, `extract_html_body`, `extract_text_body`, and `extract_attachments` (with PDF attachment download and SHA-256 verification).
+  - Implemented `app/services/sync_engine.py` (`run_sync`, `get_sync_status`, `list_processed_emails`, `get_processed_email_by_id`) with `gmail_message_id` idempotency, per-email checkpoint persistence in `SyncState`, privacy-safe skipping of non-receipt emails, automatic expired-`historyId` backfill fallback, per-email failure isolation, stale lock recovery, and optional background execution.
+  - Mounted `/api/sync/trigger`, `/api/sync/status`, `/api/sync/emails`, and `/api/sync/emails/{email_id}` (`app/api/sync.py`) alongside shared route dependencies (`app/api/dependencies.py`) and clean shutdown task cancellation in `app/main.py`.
+  - Wired frontend sync types, API helpers, `useSyncStatus` hook, live Sidebar sync indicator, and `"Sync Now"` button + sync ledger telemetry in `GmailConnectionCard`.
+  - Added comprehensive backend unit and API integration tests (`test_parser_registry.py`, `test_gmail_fetch.py`, `test_sync_engine.py`, updated `test_status.py` — `59 passed`), and verified frontend `tsc --noEmit`, `eslint`, and production `next build`.
+
 - **PR 3 — Gmail OAuth2 Flow & Connection Management**
   - Added Fernet token-at-rest encryption and HMAC-SHA256 CSRF state signing/verification helpers (`app/utils/crypto.py`), plus `BILLANATOMY_TOKEN_ENCRYPTION_KEY`, `BILLANATOMY_GOOGLE_OAUTH_SCOPES`, and `BILLANATOMY_OAUTH_STATE_TTL_SECONDS` configuration validation (`app/config.py`).
   - Added `OAuthCredential` (`oauth_credentials`) and single-use TTL-indexed `OAuthState` (`oauth_states`) Beanie document models (`app/models/oauth.py`).

@@ -26,7 +26,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useAuthStatus } from "@/hooks";
+import { useAuthStatus, useSyncStatus } from "@/hooks";
 import { APP_NAME, NAV_ITEMS, type NavItem } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 
@@ -56,6 +56,7 @@ export function Sidebar({
 }: SidebarProps) {
   const pathname = usePathname();
   const { data: authStatus } = useAuthStatus();
+  const { data: syncStatus } = useSyncStatus();
 
   const primaryItems = NAV_ITEMS.filter((item) => item.section === "primary");
   const analyticsItems = NAV_ITEMS.filter((item) => item.section === "analytics");
@@ -64,21 +65,32 @@ export function Sidebar({
   const renderGmailFooter = () => {
     const isConnected = Boolean(authStatus?.connected);
     const needsReauth = Boolean(authStatus?.needs_reauth);
-    const dotClass = isConnected
-      ? "bg-emerald-500"
-      : needsReauth
+    const isSyncing =
+      Boolean(syncStatus?.is_syncing) || authStatus?.sync_status === "syncing";
+    const hasSyncError =
+      syncStatus?.sync_state?.status === "error" ||
+      authStatus?.sync_status === "error";
+    const dotClass = isSyncing
+      ? "bg-blue-500 animate-pulse"
+      : needsReauth || hasSyncError
         ? "bg-amber-500"
-        : "bg-neutral-400";
-    const statusTitle = isConnected
-      ? "Gmail Connected"
-      : needsReauth
-        ? "Gmail Reconnect Needed"
-        : "Gmail Not Connected";
-    const statusDetail = isConnected
-      ? authStatus?.email ?? "Connected"
-      : needsReauth
-        ? "Authorization expired"
-        : "Connect in Settings";
+        : isConnected
+          ? "bg-emerald-500"
+          : "bg-neutral-400";
+    const statusTitle = isSyncing
+      ? "Syncing Gmail…"
+      : isConnected
+        ? "Gmail Connected"
+        : needsReauth
+          ? "Gmail Reconnect Needed"
+          : "Gmail Not Connected";
+    const statusDetail = isSyncing
+      ? authStatus?.email ?? "Fetching receipts"
+      : isConnected
+        ? authStatus?.email ?? "Connected"
+        : needsReauth
+          ? "Authorization expired"
+          : "Connect in Settings";
 
     if (collapsed) {
       return (

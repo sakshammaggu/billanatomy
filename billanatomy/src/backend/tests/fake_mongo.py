@@ -56,6 +56,23 @@ def _matches_condition(doc: dict[str, Any], key: str, expected: Any) -> bool:
             elif op == "$lt":
                 if not any(v is not None and v < target for v in values):
                     return False
+            elif op == "$ne":
+                if any(v == target for v in values):
+                    return False
+            elif op == "$in":
+                targets = list(target)
+                if not any(
+                    any(elem in targets for elem in v) if isinstance(v, list) else v in targets
+                    for v in values
+                ):
+                    return False
+            elif op == "$nin":
+                targets = list(target)
+                if any(
+                    any(elem in targets for elem in v) if isinstance(v, list) else v in targets
+                    for v in values
+                ):
+                    return False
             elif op == "$type":
                 if target == "string":
                     if not any(isinstance(v, str) for v in values):

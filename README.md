@@ -38,11 +38,12 @@ pip install -r requirements-dev.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-Verify health and live status endpoints:
+Verify health, live status, and Gmail sync endpoints:
 
 ```powershell
 curl http://localhost:8000/api/health
 curl http://localhost:8000/api/status
+curl http://localhost:8000/api/sync/status
 ```
 
 Run backend tests:

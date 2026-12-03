@@ -14,6 +14,7 @@ from app.api import api_router
 from app.api.auth import google_oauth_callback
 from app.config import Settings, get_settings
 from app.database import DatabaseManager, db_manager
+from app.services.sync_engine import shutdown_sync_tasks
 
 
 def configure_logging(level: str) -> None:
@@ -56,6 +57,7 @@ def create_app(
 
         yield
 
+        await shutdown_sync_tasks()
         await active_manager.disconnect()
 
     application = FastAPI(

@@ -85,12 +85,108 @@ export interface Bill {
 }
 
 export interface SyncState {
+  id?: string;
   source: string;
+  account_email?: string | null;
   last_history_id?: string | null;
   last_synced_at?: string | null;
   status: "idle" | "syncing" | "error";
   total_emails_processed: number;
+  current_run_total?: number;
+  current_run_processed?: number;
+  current_run_failed?: number;
+  current_run_skipped?: number;
   last_error?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EmailAttachmentMeta {
+  attachment_id?: string | null;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  is_pdf: boolean;
+  sha256?: string | null;
+}
+
+export interface ProcessedEmailRecord {
+  id: string;
+  gmail_message_id: string;
+  thread_id?: string | null;
+  history_id?: string | null;
+  sender: string;
+  subject: string;
+  received_at: string;
+  status: "processed" | "failed" | "skipped" | "pending";
+  service_detected?: string | null;
+  bill_id?: string | null;
+  has_pdf_attachment: boolean;
+  attachments: EmailAttachmentMeta[];
+  has_html: boolean;
+  has_text: boolean;
+  error?: string | null;
+  raw_snippet?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProcessedEmailListResponse {
+  items: ProcessedEmailRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  has_more: boolean;
+}
+
+export interface ProcessedEmailCounts {
+  total: number;
+  processed: number;
+  pending: number;
+  failed: number;
+  skipped: number;
+  with_pdf: number;
+}
+
+export interface SyncTriggerRequest {
+  max_results?: number;
+  days_back?: number;
+  query?: string;
+  force_full_backfill?: boolean;
+  retry_failed?: boolean;
+  background?: boolean;
+}
+
+export interface SyncRunSummary {
+  mode: "initial" | "incremental" | "fallback_backfill" | "background";
+  total: number;
+  processed: number;
+  failed: number;
+  skipped: number;
+  pending_parse: number;
+  bills_created: number;
+  already_synced_skipped: number;
+  last_history_id?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+}
+
+export interface SyncTriggerResponse {
+  started: boolean;
+  message: string;
+  summary: SyncRunSummary;
+  sync_state: SyncState;
+}
+
+export interface SyncStatusOverview {
+  gmail_connected: boolean;
+  needs_reauth: boolean;
+  account_email: string | null;
+  is_syncing: boolean;
+  active_services: string[];
+  known_senders_count: number;
+  sync_state: SyncState | null;
+  email_counts: ProcessedEmailCounts;
 }
 
 export interface HealthStatus {

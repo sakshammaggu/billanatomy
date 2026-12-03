@@ -98,7 +98,7 @@ async def test_status_reports_live_catalog_features_and_empty_db_counts(
     assert features_by_id["core_health"]["status"] == "live"
     assert features_by_id["gmail_oauth"]["status"] == "live"
     assert features_by_id["live_system_status"]["status"] == "live"
-    assert features_by_id["email_sync_engine"]["status"] == "planned"
+    assert features_by_id["email_sync_engine"]["status"] == "partial"
 
 
 async def test_status_reflects_live_bills_emails_merchants_and_gmail_connection(
@@ -181,6 +181,9 @@ async def test_status_reflects_live_bills_emails_merchants_and_gmail_connection(
     assert services_by_id["zomato"]["processed_email_count"] == 1
     assert services_by_id["uber"]["bill_count"] == 1
     assert services_by_id["uber"]["total_spend"] == 145.5
+
+    features_by_id = {item["id"]: item for item in data["features"]}
+    assert features_by_id["email_sync_engine"]["status"] == "live"
 
 
 async def test_status_introspects_newly_added_parsers_and_routes_dynamically(

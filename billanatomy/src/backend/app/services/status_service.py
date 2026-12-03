@@ -814,8 +814,12 @@ def _build_features_matrix(
                 target_pr="PR 18",
                 summary=(
                     "Manual sync trigger and progress tracking live"
-                    if sync_routes_ready
-                    else "SyncState run telemetry model ready; trigger & progress UI in PR 18"
+                    if (sync_routes_ready and sync_progress_route)
+                    else (
+                        "Sync trigger & status API ready; global progress modal & /api/sync/progress in PR 18"
+                        if sync_routes_ready
+                        else "SyncState run telemetry model ready; trigger & progress UI in PR 18"
+                    )
                 ),
                 checks=[
                     "model SyncState telemetry: ready",

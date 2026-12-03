@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 
+from app.api.dependencies import get_db_manager, require_db_ready
 from app.config import Settings, get_settings
-from app.database import DatabaseManager, db_manager
+from app.database import DatabaseManager
 from app.schemas.auth import (
     AuthDisconnectResponse,
     AuthStatusResponse,
@@ -33,21 +34,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def get_db_manager(request: Request) -> DatabaseManager:
-    """Resolve the active DatabaseManager from app state or global fallback."""
-    manager = getattr(request.app.state, "db_manager", None)
-    return manager if manager is not None else db_manager
-
-
-async def _require_db_ready(settings: Settings, manager: DatabaseManager) -> None:
-    """Verify MongoDB and Beanie ODM are ready before running auth persistence."""
-    if not await manager.ping(settings):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database is unavailable. Start MongoDB and try again.",
-        )
-
-
 def _frontend_callback_url(settings: Settings, params: dict[str, str]) -> str:
     """Construct the frontend OAuth callback URL with query parameters."""
     base = settings.frontend_uri.strip().rstrip("/")
@@ -65,7 +51,7 @@ async def get_google_auth_url(
     manager: DatabaseManager = Depends(get_db_manager),
 ) -> GoogleAuthUrlResponse:
     """Generate a Google consent screen URL with `gmail.readonly`, PKCE, and CSRF state."""
-    await _require_db_ready(settings, manager)
+    await require_db_ready(settings, manager)
     try:
         auth_url, expires_in = await create_google_auth_url(settings)
     except (GmailConfigError, EncryptionConfigurationError) as exc:
@@ -189,7 +175,7 @@ async def exchange_google_oauth_code(
     manager: DatabaseManager = Depends(get_db_manager),
 ) -> AuthStatusResponse:
     """Exchange authorization code + CSRF state when Google redirects to frontend `/auth/callback`."""
-    await _require_db_ready(settings, manager)
+    await require_db_ready(settings, manager)
     try:
         await complete_google_oauth(
             code=payload.code,
@@ -214,7 +200,7 @@ async def auth_status(
     manager: DatabaseManager = Depends(get_db_manager),
 ) -> AuthStatusResponse:
     """Return whether Gmail is connected, connected email address, and last sync time."""
-    await _require_db_ready(settings, manager)
+    await require_db_ready(settings, manager)
     return await get_auth_status(settings)
 
 
@@ -228,5 +214,5 @@ async def disconnect_google(
     manager: DatabaseManager = Depends(get_db_manager),
 ) -> AuthDisconnectResponse:
     """Revoke Google tokens, remove stored credentials, and reset Gmail sync state."""
-    await _require_db_ready(settings, manager)
+    await require_db_ready(settings, manager)
     return await disconnect_google_oauth(settings)

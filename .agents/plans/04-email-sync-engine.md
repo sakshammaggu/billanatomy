@@ -49,9 +49,9 @@ Read known senders from `SERVICE_CATALOG` so active Wave 1 services (`zomato`, `
 ---
 
 ## Acceptance Criteria
-- [ ] Manual sync fetches emails from Gmail
-- [ ] Known senders correctly identified
-- [ ] HTML body extracted and stored
-- [ ] PDF attachments detected
-- [ ] Incremental sync works (historyId)
-- [ ] Failed emails don't stop sync
+- [x] Manual sync fetches emails from Gmail
+- [x] Known senders correctly identified
+- [x] HTML body extracted and stored
+- [x] PDF attachments detected
+- [x] Incremental sync works (historyId)
+- [x] Failed emails don't stop sync
