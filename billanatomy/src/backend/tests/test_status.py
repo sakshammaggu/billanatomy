@@ -85,12 +85,13 @@ async def test_status_reports_live_catalog_features_and_empty_db_counts(
     assert data["overall_status"] == "healthy"
     assert data["summary"]["verticals_total"] == 8
     assert data["summary"]["services_total"] == 8
-    assert data["summary"]["services_parsers_ready"] == 0
+    assert data["summary"]["services_parsers_ready"] == 4
     assert data["database_collections"]["bills"] == 0
 
     services_by_id = {item["id"]: item for item in data["services"]}
     assert services_by_id["zomato"]["rollout_status"] == "active"
-    assert services_by_id["zomato"]["operational_status"] == "awaiting_parser"
+    assert services_by_id["zomato"]["parser_ready"] is True
+    assert services_by_id["zomato"]["operational_status"] == "awaiting_sync"
     assert services_by_id["swiggy"]["rollout_status"] == "coming_soon"
     assert services_by_id["swiggy"]["operational_status"] == "coming_soon"
 
@@ -99,6 +100,7 @@ async def test_status_reports_live_catalog_features_and_empty_db_counts(
     assert features_by_id["gmail_oauth"]["status"] == "live"
     assert features_by_id["live_system_status"]["status"] == "live"
     assert features_by_id["email_sync_engine"]["status"] == "partial"
+    assert features_by_id["html_email_parsers"]["status"] == "live"
 
 
 async def test_status_reflects_live_bills_emails_merchants_and_gmail_connection(

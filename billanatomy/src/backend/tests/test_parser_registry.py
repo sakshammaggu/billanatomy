@@ -11,10 +11,12 @@ from app.parsers.registry import (
     build_gmail_sender_query,
     classify_email,
     extract_sender_email,
+    find_parser_for_email,
     get_active_catalog_services,
     get_known_senders,
     get_parser,
     list_registered_services,
+    register_default_parsers,
     register_parser,
     unregister_parser,
 )
@@ -110,9 +112,32 @@ def test_build_gmail_sender_query_formats_wave1_senders_and_overrides() -> None:
         build_gmail_sender_query(days_back=0)
 
 
-def test_parser_registry_defaults_empty_and_supports_registration() -> None:
-    """PR 4 ships no HTML parsers registered yet, keeping status introspection accurate."""
-    assert list_registered_services() == []
+async def test_parser_registry_registers_wave1_parsers_and_routes_emails() -> None:
+    """PR 5 registers all 4 Wave 1 HTML parsers by default and routes transactional emails."""
+    assert list_registered_services() == ["blinkit", "district", "uber", "zomato"]
+
+    zomato_parser = await find_parser_for_email(
+        "Zomato <no-reply@zomato.com>",
+        "Your Zomato order from Biryani Blues",
+    )
+    assert zomato_parser is not None
+    assert zomato_parser.service_name == "zomato"
+
+    # OTP / promo / Wave 2 emails do not route to any Wave 1 parser
+    assert (
+        await find_parser_for_email(
+            "Zomato <no-reply@zomato.com>",
+            "Your Zomato verification OTP is 123456",
+        )
+        is None
+    )
+    assert (
+        await find_parser_for_email(
+            "Swiggy <noreply@swiggy.in>",
+            "Your Swiggy order summary",
+        )
+        is None
+    )
 
     class _DummyParser:
         service_name = "zomato"
@@ -126,12 +151,13 @@ def test_parser_registry_defaults_empty_and_supports_registration() -> None:
         ) -> Bill | None:
             return None
 
-    parser = _DummyParser()
-    register_parser(parser)
+    dummy = _DummyParser()
+    register_parser(dummy)
     try:
-        assert list_registered_services() == ["zomato"]
-        assert get_parser("Zomato") is parser
-    finally:
+        assert get_parser("Zomato") is dummy
         unregister_parser("zomato")
+        assert list_registered_services() == ["blinkit", "district", "uber"]
+    finally:
+        register_default_parsers()
 
-    assert list_registered_services() == []
+    assert list_registered_services() == ["blinkit", "district", "uber", "zomato"]
