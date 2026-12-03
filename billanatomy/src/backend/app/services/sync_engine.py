@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+import importlib.util
 import logging
 from typing import Any, Literal
 
@@ -112,6 +113,14 @@ def classify_email(
         active_only=active_only,
         has_pdf=has_pdf,
     )
+
+
+def _is_pdf_parser_available() -> bool:
+    """Return True when the PDF parser module (PR 6+) is available."""
+    try:
+        return importlib.util.find_spec("app.parsers.pdf_parser") is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
 
 
 def _truncate_text(value: str | None, max_chars: int) -> str | None:
@@ -383,11 +392,15 @@ async def _process_single_message(
     msg_id: str,
     mode: Literal["initial", "incremental", "fallback_backfill"],
     retry_failed: bool,
+    download_pdfs: bool,
+    prefetched_existing: ProcessedEmail | None,
     gmail_client: Resource,
     settings: Settings,
 ) -> _MessageProcessResult:
     """Fetch, classify, extract, and persist a single Gmail message."""
-    existing = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == msg_id)
+    existing = prefetched_existing or await ProcessedEmail.find_one(
+        ProcessedEmail.gmail_message_id == msg_id
+    )
     if existing is not None:
         if _should_skip_existing_email(existing, retry_failed=retry_failed):
             return _MessageProcessResult(
@@ -528,7 +541,7 @@ async def _process_single_message(
         full_msg,
         service=gmail_client,
         settings=settings,
-        download_pdfs=True,
+        download_pdfs=download_pdfs,
     )
     attachment_metas = [_to_attachment_meta(att) for att in extracted_attachments]
     has_pdf = any(att.is_pdf for att in attachment_metas)
@@ -646,12 +659,26 @@ async def _execute_sync_run(
         sync_state.current_run_total = len(candidate_ids)
         await sync_state.save()
 
-        for msg_id in candidate_ids:
+        existing_by_id: dict[str, ProcessedEmail] = {}
+        if candidate_ids:
+            existing_docs = await ProcessedEmail.find(
+                {"gmail_message_id": {"$in": candidate_ids}}
+            ).to_list()
+            existing_by_id = {doc.gmail_message_id: doc for doc in existing_docs}
+
+        download_pdfs = _is_pdf_parser_available()
+        unsaved_skips = 0
+
+        for idx, msg_id in enumerate(candidate_ids):
+            prefetched_existing = existing_by_id.get(msg_id)
+            did_work = True
             try:
                 result = await _process_single_message(
                     msg_id=msg_id,
                     mode=mode,
                     retry_failed=retry_failed,
+                    download_pdfs=download_pdfs,
+                    prefetched_existing=prefetched_existing,
                     gmail_client=gmail_client,
                     settings=settings,
                 )
@@ -659,6 +686,7 @@ async def _execute_sync_run(
                     sync_state.current_run_skipped += 1
                     if result.already_synced_skipped:
                         already_synced_skipped += 1
+                        did_work = False
                 elif result.outcome == "failed":
                     sync_state.current_run_failed += 1
                 else:
@@ -672,11 +700,8 @@ async def _execute_sync_run(
 
             except GmailMessageNotFoundError as exc:
                 logger.info("Skipping vanished Gmail message %s: %s", msg_id, exc)
-                existing_doc = await ProcessedEmail.find_one(
-                    ProcessedEmail.gmail_message_id == msg_id
-                )
                 await _upsert_processed_email(
-                    existing_doc,
+                    prefetched_existing,
                     gmail_message_id=msg_id,
                     thread_id=None,
                     history_id=None,
@@ -688,31 +713,39 @@ async def _execute_sync_run(
                 )
                 sync_state.current_run_skipped += 1
 
-            except GmailNotConnectedError:
+            except (GmailNotConnectedError, asyncio.CancelledError):
                 raise
 
             except Exception as exc:
                 logger.exception("Failed syncing Gmail message '%s': %s", msg_id, exc)
-                existing_doc = await ProcessedEmail.find_one(
-                    ProcessedEmail.gmail_message_id == msg_id
-                )
                 await _upsert_processed_email(
-                    existing_doc,
+                    prefetched_existing,
                     gmail_message_id=msg_id,
-                    thread_id=existing_doc.thread_id if existing_doc else None,
-                    history_id=existing_doc.history_id if existing_doc else None,
-                    sender=existing_doc.sender if existing_doc else "unknown",
-                    subject=existing_doc.subject if existing_doc else "",
-                    received_at=existing_doc.received_at if existing_doc else utc_now(),
+                    thread_id=prefetched_existing.thread_id if prefetched_existing else None,
+                    history_id=prefetched_existing.history_id if prefetched_existing else None,
+                    sender=prefetched_existing.sender if prefetched_existing else "unknown",
+                    subject=prefetched_existing.subject if prefetched_existing else "",
+                    received_at=(
+                        prefetched_existing.received_at if prefetched_existing else utc_now()
+                    ),
                     status=ProcessedEmailStatus.FAILED,
-                    service_detected=existing_doc.service_detected if existing_doc else None,
+                    service_detected=(
+                        prefetched_existing.service_detected if prefetched_existing else None
+                    ),
                     error=str(exc),
                 )
                 sync_state.current_run_failed += 1
 
-            await sync_state.save()
-            if settings.sync_gmail_batch_delay_seconds > 0:
-                await asyncio.sleep(settings.sync_gmail_batch_delay_seconds)
+            if did_work:
+                unsaved_skips = 0
+                await sync_state.save()
+                if settings.sync_gmail_batch_delay_seconds > 0:
+                    await asyncio.sleep(settings.sync_gmail_batch_delay_seconds)
+            else:
+                unsaved_skips += 1
+                if unsaved_skips >= 10 or idx == len(candidate_ids) - 1:
+                    unsaved_skips = 0
+                    await sync_state.save()
 
         completed_at = utc_now()
         sync_state.last_synced_at = completed_at
@@ -751,6 +784,12 @@ async def _execute_sync_run(
             summary=summary,
             sync_state=SyncStateResponse.from_sync_state(sync_state),
         )
+
+    except asyncio.CancelledError:
+        sync_state.status = SyncStatus.IDLE
+        sync_state.last_error = "Sync was interrupted before completion."
+        await sync_state.save()
+        raise
 
     except GmailNotConnectedError as exc:
         cred_doc = await OAuthCredential.find_one(

@@ -369,6 +369,16 @@ async def test_initial_backfill_and_incremental_history_sync(
     assert "no-reply@zomato.com" in fake_gmail.list_queries[0]
     assert "newer_than:180d" in fake_gmail.list_queries[0]
 
+    # When pdf_parser is present (PR 6+), PDFs are downloaded and SHA-256 hashed;
+    # in PR 4 without pdf_parser, attachment metadata is recorded without extra PDF download calls.
+    monkeypatch.setattr(sync_engine, "_is_pdf_parser_available", lambda: True)
+    re_backfill = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "max_results": 50},
+    )
+    assert re_backfill.status_code == 200
+    assert re_backfill.json()["summary"]["already_synced_skipped"] == 2
+
     # List endpoint omits heavy raw_html; detail endpoint includes raw_html and attachment metadata
     list_resp = await client.get("/api/sync/emails", params={"has_pdf": True})
     assert list_resp.status_code == 200
@@ -634,3 +644,23 @@ async def test_concurrent_sync_lock_and_background_execution(
     assert status_after.status_code == 200
     assert status_after.json()["is_syncing"] is False
     assert status_after.json()["sync_state"]["last_history_id"] == "4001"
+
+
+async def test_cancelled_sync_resets_sync_state_lock(
+    sync_db: InMemoryAsyncDatabase,
+    sync_settings: Settings,
+) -> None:
+    """Cancelling an in-flight sync releases SyncState.status back to IDLE."""
+    await _connect_gmail_in_db(sync_settings)
+
+    class _SlowGmail(FakeGmailResource):
+        def users(self) -> Any:
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await sync_engine.run_sync(sync_settings, gmail_service=_SlowGmail())
+
+    state_after = await SyncState.find_one(SyncState.source == "gmail")
+    assert state_after is not None
+    assert state_after.status == SyncStatus.IDLE
+    assert "interrupted" in (state_after.last_error or "").lower()

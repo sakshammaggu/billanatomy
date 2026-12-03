@@ -38,6 +38,12 @@ export function getApiErrorMessage(err: unknown, fallback: string): string {
     if (typeof detail === "string" && detail.trim().length > 0) {
       return detail;
     }
+    if (
+      err.code === "ECONNABORTED" ||
+      err.message.toLowerCase().includes("timeout")
+    ) {
+      return "Request timed out while waiting for the server. Sync may still be running in the background.";
+    }
     if (err.code === "ERR_NETWORK" || !err.response) {
       return "Unable to reach the FastAPI backend. Ensure the API server is running.";
     }

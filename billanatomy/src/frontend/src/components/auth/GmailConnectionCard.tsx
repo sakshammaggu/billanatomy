@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -42,6 +42,11 @@ interface GmailConnectionCardProps {
 
 export function GmailConnectionCard({ compact = false }: GmailConnectionCardProps) {
   const { mutate: mutateGlobal } = useSWRConfig();
+  const wasSyncingRef = useRef(false);
+  const [actionError, setActionError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
+  const [isTriggeringSync, setIsTriggeringSync] = useState(false);
+
   const {
     data: authStatus,
     isLoading,
@@ -53,10 +58,34 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
     data: syncStatus,
     isValidating: isSyncValidating,
     mutate: mutateSyncStatus,
-  } = useSyncStatus();
-  const [actionError, setActionError] = useState("");
-  const [actionNotice, setActionNotice] = useState("");
-  const [isTriggeringSync, setIsTriggeringSync] = useState(false);
+  } = useSyncStatus({
+    onSuccess: (latest) => {
+      if (latest.is_syncing) {
+        wasSyncingRef.current = true;
+        return;
+      }
+      if (!wasSyncingRef.current) {
+        return;
+      }
+      wasSyncingRef.current = false;
+      void mutate();
+      void mutateGlobal(SYSTEM_STATUS_SWR_KEY);
+
+      const state = latest.sync_state;
+      if (state?.status === "error" && state.last_error) {
+        setActionNotice("");
+        setActionError(state.last_error);
+      } else if (state) {
+        const processed = state.current_run_processed ?? 0;
+        const skipped = state.current_run_skipped ?? 0;
+        const failed = state.current_run_failed ?? 0;
+        setActionError("");
+        setActionNotice(
+          `Gmail sync complete: ${processed} processed, ${skipped} skipped${failed > 0 ? `, ${failed} failed` : ""}.`
+        );
+      }
+    },
+  });
 
   const isSyncBusy = isTriggeringSync || Boolean(syncStatus?.is_syncing);
 
@@ -65,6 +94,7 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
   };
 
   const handleDisconnected = async (message: string) => {
+    wasSyncingRef.current = false;
     setActionNotice(message);
     await Promise.all([
       mutate(),
@@ -81,15 +111,13 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
     setActionNotice("");
     setIsTriggeringSync(true);
     try {
-      const result = await triggerGmailSync();
+      const result = await triggerGmailSync({ background: true });
+      wasSyncingRef.current = true;
       setActionNotice(result.message);
-      await Promise.all([
-        mutate(),
-        mutateSyncStatus(),
-        mutateGlobal(SYSTEM_STATUS_SWR_KEY),
-      ]);
+      await mutateSyncStatus();
     } catch (err) {
       setActionError(getApiErrorMessage(err, "Failed to sync Gmail inbox."));
+      await mutateSyncStatus();
     } finally {
       setIsTriggeringSync(false);
     }
@@ -254,10 +282,28 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
                   <span className="truncate">{authStatus.email}</span>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Last synced:{" "}
-                  {authStatus.last_synced
-                    ? `${formatRelativeTime(authStatus.last_synced)} (${formatBillDate(authStatus.last_synced)})`
-                    : "Never synced yet — click Sync Now to fetch Wave 1 receipts"}
+                  {syncStatus?.is_syncing && syncStatus.sync_state ? (
+                    (syncStatus.sync_state.current_run_total ?? 0) === 0 ? (
+                      "Fetching matching Wave 1 messages from Gmail…"
+                    ) : (
+                      <>
+                        Syncing inbox:{" "}
+                        {(syncStatus.sync_state.current_run_processed ?? 0) +
+                          (syncStatus.sync_state.current_run_skipped ?? 0) +
+                          (syncStatus.sync_state.current_run_failed ?? 0)}
+                        /{syncStatus.sync_state.current_run_total} checked (
+                        {syncStatus.sync_state.current_run_processed ?? 0} stored,{" "}
+                        {syncStatus.sync_state.current_run_skipped ?? 0} skipped)
+                      </>
+                    )
+                  ) : (
+                    <>
+                      Last synced:{" "}
+                      {authStatus.last_synced
+                        ? `${formatRelativeTime(authStatus.last_synced)} (${formatBillDate(authStatus.last_synced)})`
+                        : "Never synced yet — click Sync Now to fetch Wave 1 receipts"}
+                    </>
+                  )}
                 </p>
                 {syncStatus && syncStatus.email_counts.total > 0 && (
                   <p className="text-xs text-muted-foreground">

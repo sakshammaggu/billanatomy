@@ -50,8 +50,8 @@ class Settings(BaseSettings):
 
     sync_default_max_results: int = Field(default=100, ge=1, le=500)
     sync_default_backfill_days: int = Field(default=365, ge=1, le=3650)
-    sync_stale_lock_seconds: int = Field(default=900, ge=60, le=86400)
-    sync_gmail_batch_delay_seconds: float = Field(default=0.05, ge=0.0, le=5.0)
+    sync_stale_lock_seconds: int = Field(default=120, ge=30, le=86400)
+    sync_gmail_batch_delay_seconds: float = Field(default=0.02, ge=0.0, le=5.0)
     sync_max_retries: int = Field(default=3, ge=0, le=10)
 
     @field_validator("token_encryption_key")
