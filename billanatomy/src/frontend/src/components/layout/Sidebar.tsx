@@ -64,21 +64,29 @@ export function Sidebar({
   const renderGmailFooter = () => {
     const isConnected = Boolean(authStatus?.connected);
     const needsReauth = Boolean(authStatus?.needs_reauth);
-    const dotClass = isConnected
-      ? "bg-emerald-500"
-      : needsReauth
+    const isSyncing = authStatus?.sync_status === "syncing";
+    const hasSyncError = authStatus?.sync_status === "error";
+    const dotClass = isSyncing
+      ? "bg-blue-500 animate-pulse"
+      : needsReauth || hasSyncError
         ? "bg-amber-500"
-        : "bg-neutral-400";
-    const statusTitle = isConnected
-      ? "Gmail Connected"
-      : needsReauth
-        ? "Gmail Reconnect Needed"
-        : "Gmail Not Connected";
-    const statusDetail = isConnected
-      ? authStatus?.email ?? "Connected"
-      : needsReauth
-        ? "Authorization expired"
-        : "Connect in Settings";
+        : isConnected
+          ? "bg-emerald-500"
+          : "bg-neutral-400";
+    const statusTitle = isSyncing
+      ? "Syncing Gmail…"
+      : isConnected
+        ? "Gmail Connected"
+        : needsReauth
+          ? "Gmail Reconnect Needed"
+          : "Gmail Not Connected";
+    const statusDetail = isSyncing
+      ? authStatus?.email ?? "Fetching receipts"
+      : isConnected
+        ? authStatus?.email ?? "Connected"
+        : needsReauth
+          ? "Authorization expired"
+          : "Connect in Settings";
 
     if (collapsed) {
       return (

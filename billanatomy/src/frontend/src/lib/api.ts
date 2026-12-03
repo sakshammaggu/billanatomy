@@ -5,6 +5,10 @@ import type {
   AuthStatus,
   GoogleAuthUrlResponse,
   HealthStatus,
+  ProcessedEmailListResponse,
+  SyncStatusOverview,
+  SyncTriggerRequest,
+  SyncTriggerResponse,
   SystemStatusResponse,
 } from "@/types";
 
@@ -105,5 +109,44 @@ export async function disconnectGmail(): Promise<AuthDisconnectResponse> {
  */
 export async function fetchSystemStatus(): Promise<SystemStatusResponse> {
   const response = await apiClient.get<SystemStatusResponse>("/api/status");
+  return response.data;
+}
+
+/**
+ * Fetch current Gmail sync state, active sender count, and processed email counts.
+ */
+export async function fetchSyncStatus(): Promise<SyncStatusOverview> {
+  const response = await apiClient.get<SyncStatusOverview>("/api/sync/status");
+  return response.data;
+}
+
+/**
+ * Trigger a manual Gmail backfill or incremental sync run.
+ */
+export async function triggerGmailSync(
+  payload: SyncTriggerRequest = {}
+): Promise<SyncTriggerResponse> {
+  const response = await apiClient.post<SyncTriggerResponse>(
+    "/api/sync/trigger",
+    payload,
+    { timeout: 60_000 }
+  );
+  return response.data;
+}
+
+/**
+ * Fetch paginated Gmail messages recorded in the sync ledger.
+ */
+export async function fetchProcessedEmails(params?: {
+  status?: "processed" | "failed" | "skipped" | "pending";
+  service?: string;
+  has_pdf?: boolean;
+  page?: number;
+  limit?: number;
+}): Promise<ProcessedEmailListResponse> {
+  const response = await apiClient.get<ProcessedEmailListResponse>(
+    "/api/sync/emails",
+    { params }
+  );
   return response.data;
 }

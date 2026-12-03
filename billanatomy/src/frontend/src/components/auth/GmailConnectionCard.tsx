@@ -6,11 +6,13 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Loader2,
   Mail,
   RefreshCw,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
+import { useSWRConfig } from "swr";
 
 import { ConnectGmailButton } from "@/components/auth/ConnectGmailButton";
 import { DisconnectGmailDialog } from "@/components/auth/DisconnectGmailDialog";
@@ -26,8 +28,12 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useAuthStatus } from "@/hooks";
-import { getApiErrorMessage } from "@/lib/api";
+import {
+  SYSTEM_STATUS_SWR_KEY,
+  useAuthStatus,
+  useSyncStatus,
+} from "@/hooks";
+import { getApiErrorMessage, triggerGmailSync } from "@/lib/api";
 import { formatBillDate, formatRelativeTime } from "@/lib/utils";
 
 interface GmailConnectionCardProps {
@@ -35,6 +41,7 @@ interface GmailConnectionCardProps {
 }
 
 export function GmailConnectionCard({ compact = false }: GmailConnectionCardProps) {
+  const { mutate: mutateGlobal } = useSWRConfig();
   const {
     data: authStatus,
     isLoading,
@@ -42,12 +49,50 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
     error,
     mutate,
   } = useAuthStatus();
+  const {
+    data: syncStatus,
+    isValidating: isSyncValidating,
+    mutate: mutateSyncStatus,
+  } = useSyncStatus();
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
+  const [isTriggeringSync, setIsTriggeringSync] = useState(false);
+
+  const isSyncBusy = isTriggeringSync || Boolean(syncStatus?.is_syncing);
+
+  const handleRefreshStatus = async () => {
+    await Promise.all([mutate(), mutateSyncStatus()]);
+  };
 
   const handleDisconnected = async (message: string) => {
     setActionNotice(message);
-    await mutate();
+    await Promise.all([
+      mutate(),
+      mutateSyncStatus(),
+      mutateGlobal(SYSTEM_STATUS_SWR_KEY),
+    ]);
+  };
+
+  const handleSyncNow = async () => {
+    if (isSyncBusy) {
+      return;
+    }
+    setActionError("");
+    setActionNotice("");
+    setIsTriggeringSync(true);
+    try {
+      const result = await triggerGmailSync();
+      setActionNotice(result.message);
+      await Promise.all([
+        mutate(),
+        mutateSyncStatus(),
+        mutateGlobal(SYSTEM_STATUS_SWR_KEY),
+      ]);
+    } catch (err) {
+      setActionError(getApiErrorMessage(err, "Failed to sync Gmail inbox."));
+    } finally {
+      setIsTriggeringSync(false);
+    }
   };
 
   const renderStatusBadge = () => {
@@ -121,12 +166,12 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
           type="button"
           variant="ghost"
           size="icon-sm"
-          onClick={() => void mutate()}
-          disabled={isValidating}
+          onClick={() => void handleRefreshStatus()}
+          disabled={isValidating || isSyncValidating}
           aria-label="Refresh Gmail connection status"
         >
           <RefreshCw
-            className={`h-4 w-4 ${isValidating ? "animate-spin" : ""}`}
+            className={`h-4 w-4 ${isValidating || isSyncValidating ? "animate-spin" : ""}`}
           />
         </Button>
       </CardHeader>
@@ -212,11 +257,33 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
                   Last synced:{" "}
                   {authStatus.last_synced
                     ? `${formatRelativeTime(authStatus.last_synced)} (${formatBillDate(authStatus.last_synced)})`
-                    : "Never synced yet (email sync engine arrives in PR 4)"}
+                    : "Never synced yet — click Sync Now to fetch Wave 1 receipts"}
                 </p>
+                {syncStatus && syncStatus.email_counts.total > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Ledger: {syncStatus.email_counts.total} evaluated ·{" "}
+                    {syncStatus.email_counts.pending} awaiting parser ·{" "}
+                    {syncStatus.email_counts.processed} parsed ·{" "}
+                    {syncStatus.email_counts.with_pdf} with PDF
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleSyncNow()}
+                  disabled={isSyncBusy}
+                  className="gap-1.5"
+                >
+                  {isSyncBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isSyncBusy ? "Syncing…" : "Sync Now"}</span>
+                </Button>
                 {compact && (
                   <Button asChild variant="outline" size="sm" className="gap-1.5">
                     <Link href="/settings">
@@ -249,6 +316,15 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
                     gmail.readonly
                   </code>
                 </span>
+                {syncStatus && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Active Wave 1 services: {syncStatus.active_services.length} (
+                      {syncStatus.known_senders_count} senders)
+                    </span>
+                  </>
+                )}
               </div>
             )}
           </div>
