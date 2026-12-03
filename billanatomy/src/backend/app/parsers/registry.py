@@ -4,31 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from email.header import decode_header
-from email.utils import parseaddr
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from app.models.catalog import SERVICE_CATALOG, ServiceDefinition
 from app.models.enums import ServiceStatus
+from app.parsers.base import (
+    DEFAULT_RECEIPT_SUBJECT_KEYWORDS,
+    decode_rfc2047,
+    extract_sender_email,
+)
 
 if TYPE_CHECKING:
     from app.models.bill import Bill
 
-RECEIPT_SUBJECT_KEYWORDS: tuple[str, ...] = (
-    "order",
-    "receipt",
-    "invoice",
-    "bill",
-    "trip",
-    "ride",
-    "ticket",
-    "booking",
-    "delivered",
-    "payment",
-    "summary",
-    "tax",
-    "statement",
-)
+RECEIPT_SUBJECT_KEYWORDS: tuple[str, ...] = DEFAULT_RECEIPT_SUBJECT_KEYWORDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,33 +125,12 @@ def get_known_sender_domains(*, active_only: bool = True) -> dict[str, ServiceDe
 
 def _decode_rfc2047(raw_value: str) -> str:
     """Decode RFC 2047 MIME-encoded header text safely."""
-    if "=?" not in raw_value:
-        return raw_value
-    parts: list[str] = []
-    for chunk, charset in decode_header(raw_value):
-        if isinstance(chunk, bytes):
-            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
-        else:
-            parts.append(chunk)
-    return "".join(parts)
-
-
-def extract_sender_email(sender_header: str) -> str:
-    """Extract and lowercase the bare email address from a raw From header."""
-    decoded = _decode_rfc2047(sender_header).strip()
-    _, addr = parseaddr(decoded)
-    candidate = addr.strip().lower()
-    if candidate and "@" in candidate:
-        return candidate
-    fallback = decoded.strip("<>\"' ").lower()
-    if "@" in fallback and " " not in fallback:
-        return fallback
-    return ""
+    return decode_rfc2047(raw_value)
 
 
 def _subject_indicates_receipt(subject: str) -> bool:
     """Return True if an email subject contains common receipt/order keywords."""
-    lowered = _decode_rfc2047(subject).lower()
+    lowered = decode_rfc2047(subject).lower()
     return any(keyword in lowered for keyword in RECEIPT_SUBJECT_KEYWORDS)
 
 
@@ -233,3 +201,46 @@ def resolve_parser_for_email(
 ) -> Any | None:
     """Return the registered parser for a classified service slug, if available."""
     return get_parser(service)
+
+
+async def find_parser_for_email(
+    sender: str,
+    subject: str = "",
+    *,
+    active_only: bool = True,
+    has_pdf: bool = False,
+) -> EmailParserProtocol | None:
+    """Classify an email by sender/subject and return a matching parser if it accepts the email."""
+    classification = classify_email(
+        sender,
+        subject,
+        active_only=active_only,
+        has_pdf=has_pdf,
+    )
+    if classification is None:
+        return None
+    parser = get_parser(classification.service)
+    if parser is None:
+        return None
+    if not await parser.can_parse(sender, subject):
+        return None
+    return parser
+
+
+def register_default_parsers() -> list[str]:
+    """Register all active Wave 1 HTML email parsers idempotently."""
+    from app.parsers.blinkit import BlinkitEmailParser
+    from app.parsers.district import DistrictEmailParser
+    from app.parsers.uber import UberEmailParser
+    from app.parsers.zomato import ZomatoEmailParser
+
+    for parser_cls in (
+        ZomatoEmailParser,
+        UberEmailParser,
+        BlinkitEmailParser,
+        DistrictEmailParser,
+    ):
+        parser_instance = parser_cls()
+        if parser_instance.service_name not in PARSER_REGISTRY:
+            register_parser(parser_instance)
+    return list_registered_services()
