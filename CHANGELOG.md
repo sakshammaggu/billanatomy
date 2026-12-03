@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- **PR 5 — HTML Email Parsers (Wave 1)**
+  - Implemented `app/parsers/base.py` with `BaseEmailParser`, `validate_bill` / `determine_detail_level` (`full`, `parsed_needs_check`, `totals_only` with ₹1 rounding tolerance), nested layout-table extraction, strikethrough MRP removal (`<del>`, `<s>`, `line-through`), INR currency/FREE parsing, IST-to-UTC timestamp parsing, unit-vs-line item price reconciliation, inclusive GST breakup protection, and shared retail financial extraction.
+  - Built Wave 1 active email parsers:
+    - `app/parsers/zomato.py` (`ZomatoEmailParser` — Food): restaurant name, itemized dishes×qty, delivery/platform/packaging/tip/GST, promo code + discount, payment method, and order ID.
+    - `app/parsers/uber.py` (`UberEmailParser` — Rides): vehicle product, pickup/drop timeline & labeled routes, distance (km), duration (min), driver name in `bill.metadata`, base/distance/time/trip fare, surge, booking fee, taxes, tip, and trip ID.
+    - `app/parsers/blinkit.py` (`BlinkitEmailParser` — Quick Commerce): dark store name, groceries×qty, strikethrough MRP handling, handling/delivery/small-cart/surge fees, coupons, and inclusive GST handling.
+    - `app/parsers/district.py` (`DistrictEmailParser` — Events): event/movie/dining title, venue, screen, seats, inferred `event_type`, ticket count & `booking_id` in `bill.metadata`, convenience fee, GST, and F&B add-ons.
+  - Updated `app/parsers/registry.py` and `app/parsers/__init__.py` (`register_default_parsers`, `find_parser_for_email`) so Wave 1 parsers auto-register on startup and `/api/status` dynamically reports `4/4` active parsers live.
+  - Enhanced `app/services/sync_engine.py`, `app/schemas/sync.py`, and `app/api/sync.py` with automatic `PENDING` backlog draining during sync runs, `TOTALS_ONLY` → `FULL` bill upgrades on matching `order_ref`, and `POST /api/sync/reparse` for offline re-parsing of stored emails.
+  - Added comprehensive fixture and integration tests (`tests/test_email_parsers.py`, updated `test_parser_registry.py`, `test_status.py`, `test_sync_engine.py` — `70 passed`).
+
 - **PR 4 — Email Sync Engine**
   - Added `app/parsers/registry.py` backed by `SERVICE_CATALOG`, deriving Wave 1 active senders (`zomato`, `uber`, `blinkit`, `district`) while keeping Wave 2 (`swiggy`, `rapido`, `bookmyshow`) disabled (`coming_soon`), plus `classify_email`, `build_gmail_sender_query`, and parser registration hooks for PR 5.
   - Extended `ProcessedEmail` (`app/models/processed_email.py`) and sync DTOs (`app/schemas/sync.py`) with `EmailAttachmentMeta`, `history_id`, `raw_html`, `raw_text`, `SyncTriggerRequest`, `SyncTriggerResponse`, `SyncStatusOverviewResponse`, and `ProcessedEmailDetailResponse`.

@@ -44,6 +44,8 @@ Verify health, live status, and Gmail sync endpoints:
 curl http://localhost:8000/api/health
 curl http://localhost:8000/api/status
 curl http://localhost:8000/api/sync/status
+# Re-run Wave 1 HTML parsers over stored pending emails without hitting Gmail
+curl -X POST http://localhost:8000/api/sync/reparse -H "Content-Type: application/json" -d "{}"
 ```
 
 Run backend tests:
