@@ -35,6 +35,7 @@ from app.services import gmail as gmail_service
 from app.services import sync_engine
 from app.utils.crypto import encrypt_secret
 from tests.fake_mongo import InMemoryAsyncDatabase
+from tests.pdf_fixtures import make_text_pdf
 
 
 def _b64url(data: str | bytes) -> str:
@@ -758,3 +759,203 @@ async def test_pending_backlog_drained_on_sync_and_offline_reparse_endpoint(
     assert upgraded_bills[0].detail_level == DetailLevel.FULL
     assert len(upgraded_bills[0].items) == 1
     assert upgraded_bills[0].charges.delivery_fee == 25.0
+
+
+async def test_sync_prefers_pdf_over_html_handles_pdf_only_and_drains_pending_pdfs(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync prefers valid PDF over HTML body, parses PDF-only emails, and drains PR4 pending PDFs."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    # 1. Pre-existing PR 4 PENDING email with PDF attachment and no body
+    await ProcessedEmail(
+        gmail_message_id="msg-pending-pdf",
+        sender="Uber Receipts <noreply@uber.com>",
+        subject="Your Friday evening Uber trip receipt",
+        received_at=datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PENDING,
+        service_detected="uber",
+        has_pdf_attachment=True,
+    ).insert()
+
+    # Real PDF with itemized Zomato dishes alongside a minimal TOTALS_ONLY HTML body -> PDF wins!
+    zomato_pdf_bytes = make_text_pdf(
+        [
+            "Zomato Limited - Tax Invoice",
+            "Ordered from: Saravana Bhavan",
+            "Order ID: ZOM-SYNC-PDF-1",
+            "Ordered on: 03 Dec 2026, 01:00 PM IST",
+            "2 x Masala Dosa           ₹240.00",
+            "Delivery Charge            ₹30.00",
+            "Taxes                      ₹12.00",
+            "Grand Total               ₹282.00",
+        ]
+    )
+    uber_pdf_bytes = make_text_pdf(
+        [
+            "Uber India Systems",
+            "Uber Auto",
+            "Trip ID: UBR-SYNC-PDF-2",
+            "Base Fare                  ₹40.00",
+            "Distance (4.5 km)          ₹55.00",
+            "Total                      ₹95.00",
+        ]
+    )
+    pdf_only_blinkit_bytes = make_text_pdf(
+        [
+            "Blinkit",
+            "Order ID: BLK-SYNC-PDF-3",
+            "1 x Amul Butter 500g       ₹275.00",
+            "Handling Charge             ₹10.00",
+            "Grand Total                ₹285.00",
+        ]
+    )
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="7001",
+        initial_ids=["msg-both-pdf-html", "msg-pdf-only"],
+        messages={
+            "msg-both-pdf-html": _make_message(
+                "msg-both-pdf-html",
+                sender="Zomato <no-reply@zomato.com>",
+                subject="Your Zomato order #ZOM-SYNC-PDF-1",
+                html="<html><body><p>Summary only ₹282</p></body></html>",
+                pdf_filename="zomato_tax_invoice.pdf",
+                pdf_attachment_id="att-zom-pdf",
+            ),
+            "msg-pdf-only": _make_message(
+                "msg-pdf-only",
+                sender="Blinkit <no-reply@blinkit.com>",
+                subject="Your Blinkit invoice",
+                html=None,
+                text=None,
+                pdf_filename="blinkit_invoice.pdf",
+                pdf_attachment_id="att-blk-pdf",
+            ),
+            "msg-pending-pdf": _make_message(
+                "msg-pending-pdf",
+                sender="Uber Receipts <noreply@uber.com>",
+                subject="Your Friday evening Uber trip receipt",
+                html=None,
+                text=None,
+                pdf_filename="uber_trip.pdf",
+                pdf_attachment_id="att-uber-pending",
+            ),
+        },
+        attachments={
+            ("msg-both-pdf-html", "att-zom-pdf"): zomato_pdf_bytes,
+            ("msg-pdf-only", "att-blk-pdf"): pdf_only_blinkit_bytes,
+            ("msg-pending-pdf", "att-uber-pending"): uber_pdf_bytes,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post("/api/sync/trigger")
+    assert resp.status_code == 200
+    summary = resp.json()["summary"]
+    assert summary["total"] == 3
+    assert summary["processed"] == 3
+    assert summary["bills_created"] == 3
+
+    bills = await Bill.find_all().to_list()
+    by_service = {b.source_service: b for b in bills}
+    assert set(by_service.keys()) == {"zomato", "blinkit", "uber"}
+
+    zom_bill = by_service["zomato"]
+    assert zom_bill.source_type == SourceType.PDF
+    assert zom_bill.detail_level == DetailLevel.FULL
+    assert zom_bill.merchant_name == "Saravana Bhavan"
+    assert zom_bill.items[0].name == "Masala Dosa"
+    assert zom_bill.items[0].quantity == 2
+    assert zom_bill.source_file_path == "zomato_tax_invoice.pdf"
+
+    blk_bill = by_service["blinkit"]
+    assert blk_bill.source_type == SourceType.PDF
+    assert blk_bill.detail_level == DetailLevel.FULL
+    assert blk_bill.total_paid == 285.0
+
+    uber_bill = by_service["uber"]
+    assert uber_bill.source_type == SourceType.PDF
+    assert uber_bill.detail_level == DetailLevel.FULL
+    assert uber_bill.merchant_name == "Uber Auto"
+    assert uber_bill.total_paid == 95.0
+
+    pending_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-pending-pdf")
+    assert pending_doc is not None
+    assert pending_doc.status == ProcessedEmailStatus.PROCESSED
+    assert pending_doc.attachments[0].sha256 is not None
+
+
+async def test_sync_picks_richest_bill_from_multiple_pdf_attachments(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When an email contains multiple PDF attachments (brochure + summary + itemized invoice), the richest FULL PDF wins."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    brochure_pdf = make_text_pdf(["Zomato Gold Membership Benefits", "Enjoy free deliveries!"])
+    summary_pdf = make_text_pdf(["Zomato Order #ZOM-MULTI-1", "Grand Total: ₹390.00"])
+    itemized_pdf = make_text_pdf(
+        [
+            "Zomato Limited",
+            "Ordered from: Punjab Grill",
+            "Order ID: ZOM-MULTI-1",
+            "1 x Dal Makhani           ₹350.00",
+            "Delivery Charge            ₹40.00",
+            "Grand Total               ₹390.00",
+        ]
+    )
+
+    msg = _make_message(
+        "msg-multi-pdf",
+        sender="Zomato <no-reply@zomato.com>",
+        subject="Your Zomato order #ZOM-MULTI-1",
+        html="<html><body><p>Summary ₹390</p></body></html>",
+        pdf_filename="terms.pdf",
+        pdf_attachment_id="att-1",
+    )
+    msg["payload"]["parts"].extend(
+        [
+            {
+                "mimeType": "application/pdf",
+                "filename": "summary.pdf",
+                "headers": [{"name": "Content-Disposition", "value": 'attachment; filename="summary.pdf"'}],
+                "body": {"attachmentId": "att-2", "size": len(summary_pdf)},
+            },
+            {
+                "mimeType": "application/pdf",
+                "filename": "tax_invoice.pdf",
+                "headers": [{"name": "Content-Disposition", "value": 'attachment; filename="tax_invoice.pdf"'}],
+                "body": {"attachmentId": "att-3", "size": len(itemized_pdf)},
+            },
+        ]
+    )
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="8001",
+        initial_ids=["msg-multi-pdf"],
+        messages={"msg-multi-pdf": msg},
+        attachments={
+            ("msg-multi-pdf", "att-1"): brochure_pdf,
+            ("msg-multi-pdf", "att-2"): summary_pdf,
+            ("msg-multi-pdf", "att-3"): itemized_pdf,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post("/api/sync/trigger")
+    assert resp.status_code == 200
+    assert resp.json()["summary"]["bills_created"] == 1
+
+    bills = await Bill.find_all().to_list()
+    assert len(bills) == 1
+    assert bills[0].source_type == SourceType.PDF
+    assert bills[0].detail_level == DetailLevel.FULL
+    assert bills[0].source_file_path == "tax_invoice.pdf"
+    assert bills[0].merchant_name == "Punjab Grill"
+    assert bills[0].items[0].name == "Dal Makhani"
