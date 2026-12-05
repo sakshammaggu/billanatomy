@@ -30,6 +30,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   SYSTEM_STATUS_SWR_KEY,
+  isBillsCacheKey,
   useAuthStatus,
   useSyncStatus,
 } from "@/hooks";
@@ -70,6 +71,7 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
       wasSyncingRef.current = false;
       void mutate();
       void mutateGlobal(SYSTEM_STATUS_SWR_KEY);
+      void mutateGlobal(isBillsCacheKey);
 
       const state = latest.sync_state;
       if (state?.status === "error" && state.last_error) {

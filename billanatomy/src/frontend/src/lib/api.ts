@@ -1,10 +1,17 @@
 import axios, { type AxiosError } from "axios";
 
 import type {
+  AggregationResponse,
   AuthDisconnectResponse,
   AuthStatus,
+  Bill,
+  BillDeleteResponse,
+  BillFiltersParams,
+  BillListResponse,
+  BillUpdatePayload,
   GoogleAuthUrlResponse,
   HealthStatus,
+  PDFUploadResponse,
   ProcessedEmailListResponse,
   SyncStatusOverview,
   SyncTriggerRequest,
@@ -152,6 +159,86 @@ export async function fetchProcessedEmails(params?: {
 }): Promise<ProcessedEmailListResponse> {
   const response = await apiClient.get<ProcessedEmailListResponse>(
     "/api/sync/emails",
+    { params }
+  );
+  return response.data;
+}
+
+/**
+ * Fetch paginated bills matching optional service, vertical, date, amount, and search filters.
+ */
+export async function fetchBills(
+  params?: BillFiltersParams
+): Promise<BillListResponse> {
+  const response = await apiClient.get<BillListResponse>("/api/bills", {
+    params,
+  });
+  return response.data;
+}
+
+/**
+ * Fetch complete line items, charges, discounts, metadata, and review state for a single bill.
+ */
+export async function fetchBillById(billId: string): Promise<Bill> {
+  const response = await apiClient.get<Bill>(
+    `/api/bills/${encodeURIComponent(billId)}`
+  );
+  return response.data;
+}
+
+/**
+ * Update a bill's editable fields, user rating, notes, tags, or review status.
+ */
+export async function updateBill(
+  billId: string,
+  payload: BillUpdatePayload
+): Promise<Bill> {
+  const response = await apiClient.patch<Bill>(
+    `/api/bills/${encodeURIComponent(billId)}`,
+    payload
+  );
+  return response.data;
+}
+
+/**
+ * Delete a single bill document by ID.
+ */
+export async function deleteBill(billId: string): Promise<BillDeleteResponse> {
+  const response = await apiClient.delete<BillDeleteResponse>(
+    `/api/bills/${encodeURIComponent(billId)}`
+  );
+  return response.data;
+}
+
+/**
+ * Upload and parse a PDF invoice or receipt into a Bill (or preview without saving).
+ */
+export async function uploadBillPdf(
+  file: File,
+  options?: { service?: string; save?: boolean }
+): Promise<PDFUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await apiClient.post<PDFUploadResponse>(
+    "/api/bills/upload-pdf",
+    formData,
+    {
+      params: options,
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 30_000,
+    }
+  );
+  return response.data;
+}
+
+/**
+ * Fetch cross-vertical spending and hidden-fee overview KPIs.
+ */
+export async function fetchOverviewStats(
+  params?: Omit<BillFiltersParams, "sort_by" | "sort_desc" | "page" | "limit">
+): Promise<AggregationResponse> {
+  const response = await apiClient.get<AggregationResponse>(
+    "/api/bills/stats/overview",
     { params }
   );
   return response.data;

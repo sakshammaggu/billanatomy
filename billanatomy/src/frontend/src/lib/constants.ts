@@ -152,6 +152,17 @@ export function getServicesForVertical(vertical: Vertical): ServiceMeta[] {
   );
 }
 
+export function getActiveServicesForVertical(vertical: Vertical): ServiceMeta[] {
+  return getServicesForVertical(vertical).filter(
+    (service) => service.status === "active"
+  );
+}
+
+export function getServiceMeta(serviceId: string): ServiceMeta | undefined {
+  const key = serviceId.trim().toLowerCase() as ServiceName;
+  return SERVICE_META[key];
+}
+
 export const FEE_TYPE_COLORS = {
   delivery: "#92400E",
   surge: "#C2410C",
@@ -194,16 +205,23 @@ export interface NavItem {
     | "settings"
     | "status";
   section: "primary" | "analytics" | "system";
+  vertical?: Vertical;
   readyInScaffold?: boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
   { label: "Overview", href: "/", icon: "overview", section: "primary", readyInScaffold: true },
-  { label: "Food", href: "/food", icon: "food", section: "primary" },
-  { label: "Rides", href: "/rides", icon: "rides", section: "primary" },
-  { label: "Quick Commerce", href: "/quick-commerce", icon: "quick_commerce", section: "primary" },
-  { label: "Events", href: "/events", icon: "events", section: "primary" },
-  { label: "Travel", href: "/travel", icon: "travel", section: "primary" },
+  { label: "Food", href: "/food", icon: "food", section: "primary", vertical: "food" },
+  { label: "Rides", href: "/rides", icon: "rides", section: "primary", vertical: "rides" },
+  {
+    label: "Quick Commerce",
+    href: "/quick-commerce",
+    icon: "quick_commerce",
+    section: "primary",
+    vertical: "quick_commerce",
+  },
+  { label: "Events", href: "/events", icon: "events", section: "primary", vertical: "events" },
+  { label: "Travel", href: "/travel", icon: "travel", section: "primary", vertical: "travel" },
   { label: "Hidden Costs", href: "/hidden-costs", icon: "hidden_costs", section: "analytics" },
   { label: "Insights", href: "/insights", icon: "insights", section: "analytics" },
   { label: "Settings", href: "/settings", icon: "settings", section: "system", readyInScaffold: true },

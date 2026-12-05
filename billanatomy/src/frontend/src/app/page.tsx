@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -9,12 +10,21 @@ import {
   Database,
   Layers,
   Mail,
+  Receipt,
   Server,
+  Upload,
   XCircle,
 } from "lucide-react";
+import { useSWRConfig } from "swr";
 
 import { GmailConnectionCard } from "@/components/auth";
-import { AppShell } from "@/components/layout";
+import { BillCard, OrderDetailDrawer } from "@/components/bills";
+import {
+  BillListSkeleton,
+  EmptyState,
+  KPICard,
+} from "@/components/dashboard";
+import { AppShell, ServiceSubsectionBar } from "@/components/layout";
 import {
   FeatureStatusBadge,
   LiveServicesGrid,
@@ -31,12 +41,45 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useAuthStatus, useHealth, useSystemStatus } from "@/hooks";
-import { API_BASE_URL } from "@/lib/api";
+import {
+  SYSTEM_STATUS_SWR_KEY,
+  isBillsCacheKey,
+  useAuthStatus,
+  useBills,
+  useHealth,
+  useSystemStatus,
+} from "@/hooks";
+import { API_BASE_URL, getApiErrorMessage, uploadBillPdf } from "@/lib/api";
 import { DETAIL_LEVEL_META } from "@/lib/constants";
+import { formatINR } from "@/lib/utils";
+import type { Vertical } from "@/types";
+
+const SUBSECTION_VERTICALS: Array<{ id: Vertical; label: string }> = [
+  { id: "food", label: "Food" },
+  { id: "rides", label: "Rides" },
+  { id: "quick_commerce", label: "Quick Commerce" },
+  { id: "events", label: "Events" },
+];
 
 export default function HomePage() {
-  const { data: health, isLoading: isHealthLoading, isValidating, error: healthError, mutate: mutateHealth } = useHealth();
+  const { mutate: mutateGlobal } = useSWRConfig();
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [filterVertical, setFilterVertical] = useState<Vertical>("quick_commerce");
+  const [filterService, setFilterService] = useState<string | null>(null);
+  const [useVerticalFilter, setUseVerticalFilter] = useState(false);
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState("");
+  const [uploadError, setUploadError] = useState("");
+
+  const {
+    data: health,
+    isLoading: isHealthLoading,
+    isValidating,
+    error: healthError,
+    mutate: mutateHealth,
+  } = useHealth();
   const { data: authStatus, isLoading: isAuthLoading } = useAuthStatus();
   const {
     data: systemStatus,
@@ -46,118 +89,305 @@ export default function HomePage() {
     mutate: mutateStatus,
   } = useSystemStatus();
 
+  const billsQueryParams = useVerticalFilter
+    ? {
+        vertical: filterVertical,
+        service: filterService ?? undefined,
+        limit: 5,
+        sort_by: "order_date" as const,
+      }
+    : { limit: 5, sort_by: "order_date" as const };
+
+  const {
+    data: billsData,
+    isLoading: isBillsLoading,
+    error: billsError,
+    mutate: mutateBills,
+  } = useBills(billsQueryParams);
+
   const handleRefreshAll = () => {
     void mutateHealth();
     void mutateStatus();
+    void mutateBills();
   };
+
+  const handlePdfUpload = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+    setUploadError("");
+    setUploadNotice("");
+    setIsUploadingPdf(true);
+    try {
+      const result = await uploadBillPdf(file, { save: true });
+      setUploadNotice(result.message);
+      await Promise.all([
+        mutateBills(),
+        mutateGlobal(isBillsCacheKey),
+        mutateGlobal(SYSTEM_STATUS_SWR_KEY),
+      ]);
+      if (result.bill?.id) {
+        setSelectedBillId(result.bill.id);
+        setDrawerOpen(true);
+      }
+    } catch (err) {
+      setUploadError(getApiErrorMessage(err, "Failed to parse uploaded PDF."));
+    } finally {
+      setIsUploadingPdf(false);
+    }
+  };
+
+  const storedBillsCount = systemStatus?.database_collections.bills;
 
   return (
     <AppShell
       title="Overview"
-      subtitle="Live system health, Gmail OAuth connection, and platform feature status"
+      subtitle="Live system health, Gmail OAuth connection, recent bills, and platform feature status"
     >
       <div className="space-y-6">
         {/* Top Live Status KPI Strip */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription className="flex items-center justify-between text-xs">
-                <span>Backend &amp; MongoDB</span>
-                <Database className="h-4 w-4 text-muted-foreground" />
-              </CardDescription>
-              <CardTitle className="text-2xl font-bold tracking-tight capitalize">
-                {isHealthLoading ? (
-                  <Skeleton className="h-8 w-28" />
-                ) : healthError ? (
-                  "Offline"
-                ) : (
-                  health?.db ?? "disconnected"
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              {health ? `v${health.version} · ` : ""}
-              {systemStatus?.database_collections.bills !== null &&
-              systemStatus?.database_collections.bills !== undefined
-                ? `${systemStatus.database_collections.bills} bills stored`
-                : API_BASE_URL}
-            </CardContent>
-          </Card>
+          <KPICard
+            label="Backend & MongoDB"
+            value={
+              healthError
+                ? "Offline"
+                : (health?.db ?? "disconnected").replace(/^\w/, (c) =>
+                    c.toUpperCase()
+                  )
+            }
+            subtitle={`${health ? `v${health.version} · ` : ""}${
+              storedBillsCount !== null && storedBillsCount !== undefined
+                ? `${storedBillsCount} bills stored`
+                : API_BASE_URL
+            }`}
+            icon={<Database className="h-4 w-4" />}
+            isLoading={isHealthLoading}
+          />
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription className="flex items-center justify-between text-xs">
-                <span>Gmail Source</span>
-                <Mail className="h-4 w-4 text-muted-foreground" />
-              </CardDescription>
-              <CardTitle className="text-2xl font-bold tracking-tight">
-                {isAuthLoading ? (
-                  <Skeleton className="h-8 w-28" />
-                ) : authStatus?.connected ? (
-                  "Connected"
-                ) : authStatus?.needs_reauth ? (
-                  "Reconnect"
-                ) : authStatus?.configured === false ? (
-                  "Setup Needed"
-                ) : (
-                  "Disconnected"
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="truncate text-xs text-muted-foreground">
-              {authStatus?.email ?? "Authorize Gmail to sync receipts"}
-            </CardContent>
-          </Card>
+          <KPICard
+            label="Gmail Source"
+            value={
+              authStatus?.connected
+                ? "Connected"
+                : authStatus?.needs_reauth
+                  ? "Reconnect"
+                  : authStatus?.configured === false
+                    ? "Setup Needed"
+                    : "Disconnected"
+            }
+            subtitle={authStatus?.email ?? "Authorize Gmail to sync receipts"}
+            icon={<Mail className="h-4 w-4" />}
+            isLoading={isAuthLoading}
+            href="/settings"
+          />
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription className="flex items-center justify-between text-xs">
-                <span>Services &amp; Parsers</span>
-                <Server className="h-4 w-4 text-muted-foreground" />
-              </CardDescription>
-              <CardTitle className="text-2xl font-bold tracking-tight">
-                {isStatusLoading ? (
-                  <Skeleton className="h-8 w-24" />
-                ) : systemStatus ? (
-                  `${systemStatus.summary.services_active_wave}/${systemStatus.summary.services_total} Active`
-                ) : (
-                  "—"
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              {systemStatus
+          <KPICard
+            label="Services & Parsers"
+            value={
+              systemStatus
+                ? `${systemStatus.summary.services_active_wave}/${systemStatus.summary.services_total} Active`
+                : "—"
+            }
+            subtitle={
+              systemStatus
                 ? `${systemStatus.summary.services_parsers_ready} parsers ready · ${systemStatus.summary.services_coming_soon} Wave 2 soon`
-                : "Backend status unavailable"}
-            </CardContent>
-          </Card>
+                : "Backend status unavailable"
+            }
+            icon={<Server className="h-4 w-4" />}
+            isLoading={isStatusLoading}
+            href="/status"
+          />
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription className="flex items-center justify-between text-xs">
-                <span>Platform Features</span>
-                <Activity className="h-4 w-4 text-muted-foreground" />
-              </CardDescription>
-              <CardTitle className="text-2xl font-bold tracking-tight">
-                {isStatusLoading ? (
-                  <Skeleton className="h-8 w-24" />
-                ) : systemStatus ? (
-                  `${systemStatus.summary.features_live}/${systemStatus.summary.features_total} Live`
-                ) : (
-                  "—"
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              {systemStatus
+          <KPICard
+            label="Platform Features"
+            value={
+              systemStatus
+                ? `${systemStatus.summary.features_live}/${systemStatus.summary.features_total} Live`
+                : "—"
+            }
+            subtitle={
+              systemStatus
                 ? `${systemStatus.summary.features_partial} in progress · ${systemStatus.summary.features_planned} planned`
-                : "Backend status unavailable"}
-            </CardContent>
-          </Card>
+                : "Backend status unavailable"
+            }
+            icon={<Activity className="h-4 w-4" />}
+            isLoading={isStatusLoading}
+            href="/status"
+          />
         </div>
 
         {/* Gmail OAuth Connection Card */}
         <GmailConnectionCard compact />
+
+        {/* Recent Captured Bills Preview (BillCard + OrderDetailDrawer + ServiceSubsectionBar) */}
+        <Card>
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-muted-foreground" />
+                <span>Recent Captured Bills</span>
+              </CardTitle>
+              <CardDescription>
+                Live receipts synced from Gmail (including Blinkit invoice links
+                &amp; PDFs) or uploaded directly — click any order to inspect
+                its full breakdown.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                className="hidden"
+                onChange={(e) => void handlePdfUpload(e)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isUploadingPdf}
+                onClick={() => pdfInputRef.current?.click()}
+                className="gap-1.5"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{isUploadingPdf ? "Uploading…" : "Upload PDF"}</span>
+              </Button>
+            </div>
+          </CardHeader>
+
+          <Separator />
+
+          <CardContent className="space-y-4 pt-4">
+            {/* Interactive Vertical & Service Subsection Filter Preview */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={!useVerticalFilter ? "default" : "outline"}
+                  onClick={() => {
+                    setUseVerticalFilter(false);
+                    setFilterService(null);
+                  }}
+                >
+                  All Recent
+                </Button>
+                {SUBSECTION_VERTICALS.map((v) => {
+                  const isActive =
+                    useVerticalFilter && filterVertical === v.id;
+                  return (
+                    <Button
+                      key={v.id}
+                      type="button"
+                      size="xs"
+                      variant={isActive ? "default" : "outline"}
+                      onClick={() => {
+                        setUseVerticalFilter(true);
+                        setFilterVertical(v.id);
+                        setFilterService(null);
+                      }}
+                    >
+                      {v.label}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              {useVerticalFilter && (
+                <ServiceSubsectionBar
+                  vertical={filterVertical}
+                  activeService={filterService ?? undefined}
+                  onSelectService={(svc) => setFilterService(svc)}
+                />
+              )}
+            </div>
+
+            {uploadError && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50/70 p-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{uploadError}</span>
+              </div>
+            )}
+
+            {uploadNotice && !uploadError && (
+              <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{uploadNotice}</span>
+              </div>
+            )}
+
+            {isBillsLoading ? (
+              <BillListSkeleton count={3} />
+            ) : billsError ? (
+              <p className="text-sm text-destructive">
+                {getApiErrorMessage(
+                  billsError,
+                  "Unable to load captured bills from backend."
+                )}
+              </p>
+            ) : !billsData || billsData.items.length === 0 ? (
+              <EmptyState
+                title="No bills captured yet"
+                description={
+                  useVerticalFilter
+                    ? "No synced bills match this vertical or service filter yet. Try syncing Gmail or uploading a PDF invoice."
+                    : "Connect Gmail and click Sync Now (or upload a PDF invoice) to see itemized orders, hidden fees, and breakdowns here."
+                }
+                actionLabel={
+                  authStatus?.connected ? "Upload PDF Invoice" : "Connect Gmail"
+                }
+                actionHref={authStatus?.connected ? undefined : "/settings"}
+                onAction={
+                  authStatus?.connected
+                    ? () => pdfInputRef.current?.click()
+                    : undefined
+                }
+                secondaryActionLabel={
+                  useVerticalFilter ? "Show All Recent" : undefined
+                }
+                onSecondaryAction={
+                  useVerticalFilter
+                    ? () => {
+                        setUseVerticalFilter(false);
+                        setFilterService(null);
+                      }
+                    : undefined
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {billsData.items.map((bill) => (
+                  <BillCard
+                    key={bill.id}
+                    bill={bill}
+                    selected={drawerOpen && selectedBillId === bill.id}
+                    onSelect={(item) => {
+                      setSelectedBillId(item.id);
+                      setDrawerOpen(true);
+                    }}
+                  />
+                ))}
+                <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
+                  <span>
+                    Showing {billsData.items.length} of {billsData.total} bills
+                  </span>
+                  <span>
+                    Page total:{" "}
+                    {formatINR(
+                      billsData.items.reduce((acc, b) => acc + b.total_paid, 0),
+                      { showDecimals: true }
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Live Verticals Status (from GET /api/status) */}
         <Card>
@@ -169,7 +399,8 @@ export default function HomePage() {
               </CardTitle>
               <CardDescription>
                 Real-time status, provider readiness, and MongoDB bill totals
-                fetched from <code className="font-mono text-xs">GET /api/status</code>
+                fetched from{" "}
+                <code className="font-mono text-xs">GET /api/status</code>
               </CardDescription>
             </div>
             <Button asChild variant="outline" size="sm" className="gap-1.5">
@@ -293,7 +524,8 @@ export default function HomePage() {
             <div>
               <CardTitle>System Health Check</CardTitle>
               <CardDescription>
-                Live check against <code className="font-mono text-xs">GET /api/health</code> and{" "}
+                Live check against{" "}
+                <code className="font-mono text-xs">GET /api/health</code> and{" "}
                 <code className="font-mono text-xs">GET /api/status</code>
               </CardDescription>
             </div>
@@ -356,6 +588,12 @@ export default function HomePage() {
           </CardContent>
         </Card>
       </div>
+
+      <OrderDetailDrawer
+        billId={selectedBillId}
+        open={drawerOpen}
+        onOpenChange={setDrawerOpen}
+      />
     </AppShell>
   );
 }
