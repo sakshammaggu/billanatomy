@@ -22,6 +22,7 @@ from app.schemas.bill import (
     BillResponse,
     BillSummary,
     BillUpdate,
+    PDFUploadResponse,
 )
 from app.schemas.health import HealthResponse
 from app.schemas.merchant import MerchantCreate, MerchantResponse
@@ -70,6 +71,7 @@ __all__ = [
     "InfrastructureComponentStatus",
     "MerchantCreate",
     "MerchantResponse",
+    "PDFUploadResponse",
     "ProcessedEmailCounts",
     "ProcessedEmailDetailResponse",
     "ProcessedEmailListResponse",

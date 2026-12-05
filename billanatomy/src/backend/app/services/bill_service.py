@@ -6,9 +6,11 @@ import re
 from typing import Any, Literal
 
 from beanie import PydanticObjectId, SortDirection
+from pymongo.errors import DuplicateKeyError
 
 from app.models.bill import Bill
 from app.models.common import normalize_merchant_key, normalize_slug
+from app.models.enums import DetailLevel, SourceType
 from app.models.merchant import Merchant
 from app.schemas.bill import BillCreate, BillFilters, BillUpdate
 from app.schemas.merchant import MerchantCreate
@@ -211,3 +213,122 @@ async def delete_bill(bill_id: str | PydanticObjectId) -> bool:
         return False
     await bill.delete()
     return True
+
+
+def should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
+    """Return True when a newly parsed bill offers richer detail or authoritative PDF source."""
+    if existing.is_reviewed:
+        return False
+    if existing.detail_level != DetailLevel.FULL and candidate.detail_level == DetailLevel.FULL:
+        return True
+    if existing.detail_level == DetailLevel.TOTALS_ONLY and len(candidate.items) > len(existing.items):
+        return True
+    if existing.source_type == SourceType.EMAIL and candidate.source_type == SourceType.PDF:
+        if (
+            candidate.detail_level == DetailLevel.FULL
+            and len(candidate.items) >= len(existing.items)
+        ):
+            return True
+        if (
+            existing.detail_level == DetailLevel.TOTALS_ONLY
+            and candidate.detail_level != DetailLevel.TOTALS_ONLY
+        ):
+            return True
+    return False
+
+
+def apply_bill_upgrade(target: Bill, source: Bill) -> None:
+    """Copy richer extracted fields and PDF source metadata onto an existing Bill."""
+    target.merchant_name = source.merchant_name
+    if source.canonical_merchant is not None:
+        target.canonical_merchant = source.canonical_merchant
+    if target.order_ref is None and source.order_ref is not None:
+        target.order_ref = source.order_ref
+    target.order_date = source.order_date
+    target.items = source.items
+    target.charges = source.charges
+    target.discounts = source.discounts
+    target.total_paid = source.total_paid
+    if source.payment_method is not None:
+        target.payment_method = source.payment_method
+    target.detail_level = source.detail_level
+    target.source_type = source.source_type
+    if target.source_email_id is None and source.source_email_id is not None:
+        target.source_email_id = source.source_email_id
+    if source.source_file_path is not None:
+        target.source_file_path = source.source_file_path
+    if source.raw_content_ref is not None:
+        target.raw_content_ref = source.raw_content_ref
+    target.metadata = {**target.metadata, **source.metadata}
+    target.parser_version = source.parser_version
+    target.parsed_at = source.parsed_at
+
+
+async def _find_existing_bill_match(
+    bill: Bill,
+    *,
+    gmail_message_id: str | None = None,
+) -> Bill | None:
+    """Find an existing Bill matching by source_email_id, (source_service, order_ref), or raw_content_ref."""
+    if gmail_message_id:
+        existing_by_email = await Bill.find_one(Bill.source_email_id == gmail_message_id)
+        if existing_by_email is not None:
+            return existing_by_email
+
+    if bill.order_ref:
+        existing_by_order = await Bill.find_one(
+            {
+                "source_service": bill.source_service,
+                "order_ref": bill.order_ref,
+            }
+        )
+        if existing_by_order is not None:
+            return existing_by_order
+
+    if bill.raw_content_ref:
+        existing_by_ref = await Bill.find_one(Bill.raw_content_ref == bill.raw_content_ref)
+        if existing_by_ref is not None:
+            return existing_by_ref
+
+    return None
+
+
+async def persist_parsed_bill(
+    bill: Bill,
+    *,
+    gmail_message_id: str | None = None,
+) -> tuple[Bill, bool, bool]:
+    """Attach canonical metadata and insert or upgrade a parsed Bill idempotently.
+
+    Returns ``(saved_bill, created, upgraded)``.
+    """
+    if gmail_message_id is not None:
+        bill.source_email_id = gmail_message_id
+    if bill.source_type != SourceType.PDF and gmail_message_id is not None:
+        bill.source_type = SourceType.EMAIL
+    if bill.canonical_merchant is None:
+        bill.canonical_merchant = await resolve_canonical_merchant(
+            bill.source_service,
+            bill.merchant_name,
+        )
+
+    existing = await _find_existing_bill_match(bill, gmail_message_id=gmail_message_id)
+    if existing is not None:
+        if should_upgrade_existing_bill(existing, bill):
+            apply_bill_upgrade(existing, bill)
+            await existing.save()
+            return existing, False, True
+        return existing, False, False
+
+    try:
+        await bill.insert()
+        return bill, True, False
+    except DuplicateKeyError:
+        concurrent = await _find_existing_bill_match(bill, gmail_message_id=gmail_message_id)
+        if concurrent is None:
+            raise
+        if should_upgrade_existing_bill(concurrent, bill):
+            apply_bill_upgrade(concurrent, bill)
+            await concurrent.save()
+            return concurrent, False, True
+        return concurrent, False, False
