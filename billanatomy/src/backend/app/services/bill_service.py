@@ -9,7 +9,7 @@ from beanie import PydanticObjectId, SortDirection
 from pymongo.errors import DuplicateKeyError
 
 from app.models.bill import Bill
-from app.models.common import normalize_merchant_key, normalize_slug
+from app.models.common import normalize_merchant_key, normalize_slug, normalize_tags
 from app.models.enums import DetailLevel, SourceType
 from app.models.merchant import Merchant
 from app.schemas.bill import BillCreate, BillFilters, BillUpdate
@@ -36,16 +36,42 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
     query: dict[str, Any] = {}
     and_clauses: list[dict[str, Any]] = []
 
-    if filters.service:
+    if filters.services:
+        if len(filters.services) == 1:
+            query["source_service"] = filters.services[0]
+        else:
+            query["source_service"] = {"$in": filters.services}
+    elif filters.service:
         query["source_service"] = filters.service
-    if filters.vertical:
+
+    if filters.verticals:
+        if len(filters.verticals) == 1:
+            query["vertical"] = filters.verticals[0]
+        else:
+            query["vertical"] = {"$in": filters.verticals}
+    elif filters.vertical:
         query["vertical"] = filters.vertical
+
     if filters.detail_level is not None:
         query["detail_level"] = filters.detail_level.value
     if filters.is_reviewed is not None:
         query["is_reviewed"] = filters.is_reviewed
+    if filters.source_type is not None:
+        query["source_type"] = filters.source_type.value
+    if filters.min_rating is not None:
+        query["user_rating"] = {"$gte": filters.min_rating}
+
+    combined_tags: list[str] = []
     if filters.tag:
-        query["user_tags"] = filters.tag.strip().lower()
+        combined_tags.extend(normalize_tags([filters.tag]))
+    if filters.tags:
+        for tag in filters.tags:
+            if tag not in combined_tags:
+                combined_tags.append(tag)
+    if len(combined_tags) == 1:
+        query["user_tags"] = combined_tags[0]
+    elif len(combined_tags) > 1:
+        query["user_tags"] = {"$in": combined_tags}
 
     if filters.date_from is not None or filters.date_to is not None:
         date_bounds: dict[str, Any] = {}
@@ -179,7 +205,7 @@ async def list_bills(
     cursor = Bill.find(query)
     total = await cursor.count()
     items = (
-        await cursor.sort((sort_by, direction))
+        await cursor.sort([(sort_by, direction), ("_id", direction)])
         .skip((page - 1) * limit)
         .limit(limit)
         .to_list()
@@ -196,12 +222,21 @@ async def update_bill(
     if bill is None:
         return None
 
-    updates = payload.model_dump(exclude_unset=True)
-    if not updates:
+    if not payload.model_fields_set:
         return bill
 
-    for field_name, value in updates.items():
+    merchant_changed = False
+    for field_name in payload.model_fields_set:
+        value = getattr(payload, field_name)
+        if field_name == "merchant_name" and value != bill.merchant_name:
+            merchant_changed = True
         setattr(bill, field_name, value)
+
+    if merchant_changed and "canonical_merchant" not in payload.model_fields_set:
+        resolved = await resolve_canonical_merchant(bill.source_service, bill.merchant_name)
+        if resolved is not None:
+            bill.canonical_merchant = resolved
+
     await bill.save()
     return bill
 
