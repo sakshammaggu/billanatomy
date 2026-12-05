@@ -101,6 +101,8 @@ async def test_status_reports_live_catalog_features_and_empty_db_counts(
     assert features_by_id["live_system_status"]["status"] == "live"
     assert features_by_id["email_sync_engine"]["status"] == "partial"
     assert features_by_id["html_email_parsers"]["status"] == "live"
+    assert features_by_id["pdf_parser"]["status"] == "live"
+    assert "active" in features_by_id["pdf_parser"]["summary"].lower()
 
 
 async def test_status_reflects_live_bills_emails_merchants_and_gmail_connection(

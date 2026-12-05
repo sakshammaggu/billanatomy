@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     sync_stale_lock_seconds: int = Field(default=120, ge=30, le=86400)
     sync_gmail_batch_delay_seconds: float = Field(default=0.02, ge=0.0, le=5.0)
     sync_max_retries: int = Field(default=3, ge=0, le=10)
+    pdf_max_upload_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=1024,
+        le=50 * 1024 * 1024,
+    )
 
     @field_validator("token_encryption_key")
     @classmethod

@@ -135,6 +135,182 @@ def _extract_route_details(
     }
 
 
+def extract_uber_financials(
+    pairs: list[tuple[str, str]],
+    body_text: str,
+    vehicle_type: str,
+) -> tuple[list[BillItem], BillCharges, BillDiscounts, float | None]:
+    """Extract ride fare items, surcharges, taxes, discounts, and payable total from Uber rows."""
+    granular_fare_items: list[BillItem] = []
+    summary_fare_item: BillItem | None = None
+
+    surge_fee = 0.0
+    convenience_fee = 0.0
+    platform_fee = 0.0
+    tip = 0.0
+    other_charges = 0.0
+    explicit_tax_total: float | None = None
+    tax_components: list[float] = []
+
+    coupon_discount = 0.0
+    other_discount = 0.0
+    cashback = 0.0
+    total_candidates: list[tuple[int, float]] = []
+
+    for label, value in pairs:
+        low = label.lower()
+
+        if any(k in low for k in ("grand total", "amount charged", "total paid", "fare paid", "net payable")):
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                total_candidates.append((4, amt))
+            continue
+
+        if low == "total" or low.startswith("total (") or low == "total fare":
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                total_candidates.append((3, amt))
+            continue
+
+        if any(k in low for k in ("paid via", "charged to", "upi", "visa", "mastercard", "paytm", "uber cash", "cash")):
+            amt = parse_inr_amount(value, allow_bare_number=False)
+            if amt is not None and amt >= 0 and "promotion" not in low:
+                total_candidates.append((2, amt))
+            continue
+
+        if "subtotal" in low or low in {"trip fare", "ride fare", "normal fare", "fare"}:
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and amt > 0:
+                summary_fare_item = BillItem(
+                    name=f"{vehicle_type} Fare",
+                    quantity=1,
+                    unit_price=amt,
+                    line_total=amt,
+                    category="ride_fare",
+                )
+            continue
+
+        if low == "time" or any(
+            k in low
+            for k in ("base fare", "minimum fare", "distance", "time charge", "ride time", "wait time")
+        ):
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and amt > 0:
+                granular_fare_items.append(
+                    BillItem(
+                        name=clean_text(label)[:240],
+                        quantity=1,
+                        unit_price=amt,
+                        line_total=amt,
+                        category="ride_fare",
+                    )
+                )
+            continue
+
+        if any(k in low for k in ("surge", "high demand", "dynamic pricing")):
+            amt = parse_inr_or_free(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                surge_fee = round_currency(surge_fee + amt)
+            continue
+
+        if any(k in low for k in ("booking fee", "access fee", "convenience fee")):
+            amt = parse_inr_or_free(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                convenience_fee = round_currency(convenience_fee + amt)
+            continue
+
+        if "platform fee" in low:
+            amt = parse_inr_or_free(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                platform_fee = round_currency(platform_fee + amt)
+            continue
+
+        if any(k in low for k in ("cgst", "sgst", "igst", "gst", "tax")):
+            if _INCLUSIVE_TAX_RE.search(low):
+                continue
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is None or amt < 0:
+                continue
+            if any(k in low for k in ("cgst", "sgst", "igst")) and not (
+                "cgst" in low and "sgst" in low
+            ):
+                tax_components.append(amt)
+            else:
+                explicit_tax_total = round_currency((explicit_tax_total or 0.0) + amt)
+            continue
+
+        if "tip" in low or "compliment" in low:
+            amt = parse_inr_or_free(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                tip = round_currency(tip + amt)
+            continue
+
+        if any(k in low for k in ("toll", "airport", "mcd", "parking", "state tax")):
+            amt = parse_inr_or_free(value, allow_bare_number=True)
+            if amt is not None and amt >= 0:
+                other_charges = round_currency(other_charges + amt)
+            continue
+
+        if "cashback" in low:
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None:
+                cashback = round_currency(cashback + abs(amt))
+            continue
+
+        if any(k in low for k in ("promo", "promotion", "discount", "voucher", "uber one")):
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and amt != 0.0:
+                if "promo" in low:
+                    coupon_discount = round_currency(coupon_discount + abs(amt))
+                else:
+                    other_discount = round_currency(other_discount + abs(amt))
+            continue
+
+        if "round" in low:
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and abs(amt) <= 2.0:
+                if amt > 0:
+                    other_charges = round_currency(other_charges + amt)
+                elif amt < 0:
+                    other_discount = round_currency(other_discount + abs(amt))
+            continue
+
+    total_paid = pick_best_total(total_candidates)
+    if total_paid is None:
+        total_match = re.search(
+            r"\b(?:total|amount\s+charged|trip\s+fare)\b[^₹\n\r]{0,25}((?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?)",
+            clean_text(body_text),
+            re.IGNORECASE,
+        )
+        if total_match:
+            total_paid = parse_inr_amount(total_match.group(1))
+        else:
+            amounts = [val for val in extract_all_inr_amounts(body_text) if val > 0]
+            if amounts:
+                total_paid = amounts[-1]
+
+    items = (
+        granular_fare_items
+        if granular_fare_items
+        else ([summary_fare_item] if summary_fare_item else [])
+    )
+    taxes = resolve_tax_total(explicit_tax_total, tax_components)
+    charges = BillCharges(
+        platform_fee=platform_fee,
+        surge_fee=surge_fee,
+        convenience_fee=convenience_fee,
+        taxes=taxes,
+        tip=tip,
+        other_charges=other_charges,
+    )
+    discounts = BillDiscounts(
+        coupon_discount=coupon_discount,
+        cashback=cashback,
+        other_discount=other_discount,
+    )
+    return items, charges, discounts, total_paid
+
+
 class UberEmailParser(BaseEmailParser):
     """HTML email parser for Uber ride receipts."""
 
@@ -183,172 +359,11 @@ class UberEmailParser(BaseEmailParser):
         payment_method = extract_payment_method(body_text, pairs)
         route = _extract_route_details(pairs, lines, body_text)
 
-        granular_fare_items: list[BillItem] = []
-        summary_fare_item: BillItem | None = None
-
-        surge_fee = 0.0
-        convenience_fee = 0.0
-        platform_fee = 0.0
-        tip = 0.0
-        other_charges = 0.0
-        explicit_tax_total: float | None = None
-        tax_components: list[float] = []
-
-        coupon_discount = 0.0
-        other_discount = 0.0
-        cashback = 0.0
-        total_candidates: list[tuple[int, float]] = []
-
-        for label, value in pairs:
-            low = label.lower()
-
-            if any(k in low for k in ("grand total", "amount charged", "total paid", "fare paid", "net payable")):
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    total_candidates.append((4, amt))
-                continue
-
-            if low == "total" or low.startswith("total (") or low == "total fare":
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    total_candidates.append((3, amt))
-                continue
-
-            if any(k in low for k in ("paid via", "charged to", "upi", "visa", "mastercard", "paytm", "uber cash", "cash")):
-                amt = parse_inr_amount(value, allow_bare_number=False)
-                if amt is not None and amt >= 0 and "promotion" not in low:
-                    total_candidates.append((2, amt))
-                continue
-
-            if "subtotal" in low or low in {"trip fare", "ride fare", "normal fare", "fare"}:
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None and amt > 0:
-                    summary_fare_item = BillItem(
-                        name=f"{vehicle_type} Fare",
-                        quantity=1,
-                        unit_price=amt,
-                        line_total=amt,
-                        category="ride_fare",
-                    )
-                continue
-
-            if low == "time" or any(
-                k in low
-                for k in ("base fare", "minimum fare", "distance", "time charge", "ride time", "wait time")
-            ):
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None and amt > 0:
-                    granular_fare_items.append(
-                        BillItem(
-                            name=clean_text(label)[:240],
-                            quantity=1,
-                            unit_price=amt,
-                            line_total=amt,
-                            category="ride_fare",
-                        )
-                    )
-                continue
-
-            if any(k in low for k in ("surge", "high demand", "dynamic pricing")):
-                amt = parse_inr_or_free(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    surge_fee = round_currency(surge_fee + amt)
-                continue
-
-            if any(k in low for k in ("booking fee", "access fee", "convenience fee")):
-                amt = parse_inr_or_free(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    convenience_fee = round_currency(convenience_fee + amt)
-                continue
-
-            if "platform fee" in low:
-                amt = parse_inr_or_free(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    platform_fee = round_currency(platform_fee + amt)
-                continue
-
-            if any(k in low for k in ("cgst", "sgst", "igst", "gst", "tax")):
-                if _INCLUSIVE_TAX_RE.search(low):
-                    continue
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is None or amt < 0:
-                    continue
-                if any(k in low for k in ("cgst", "sgst", "igst")) and not (
-                    "cgst" in low and "sgst" in low
-                ):
-                    tax_components.append(amt)
-                else:
-                    explicit_tax_total = round_currency((explicit_tax_total or 0.0) + amt)
-                continue
-
-            if "tip" in low or "compliment" in low:
-                amt = parse_inr_or_free(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    tip = round_currency(tip + amt)
-                continue
-
-            if any(k in low for k in ("toll", "airport", "mcd", "parking", "state tax")):
-                amt = parse_inr_or_free(value, allow_bare_number=True)
-                if amt is not None and amt >= 0:
-                    other_charges = round_currency(other_charges + amt)
-                continue
-
-            if "cashback" in low:
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None:
-                    cashback = round_currency(cashback + abs(amt))
-                continue
-
-            if any(k in low for k in ("promo", "promotion", "discount", "voucher", "uber one")):
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None and amt != 0.0:
-                    if "promo" in low:
-                        coupon_discount = round_currency(coupon_discount + abs(amt))
-                    else:
-                        other_discount = round_currency(other_discount + abs(amt))
-                continue
-
-            if "round" in low:
-                amt = parse_inr_amount(value, allow_bare_number=True)
-                if amt is not None and abs(amt) <= 2.0:
-                    if amt > 0:
-                        other_charges = round_currency(other_charges + amt)
-                    elif amt < 0:
-                        other_discount = round_currency(other_discount + abs(amt))
-                continue
-
-        total_paid = pick_best_total(total_candidates)
-        if total_paid is None:
-            total_match = re.search(
-                r"\b(?:total|amount\s+charged|trip\s+fare)\b[^₹\n\r]{0,25}((?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?)",
-                clean_text(body_text),
-                re.IGNORECASE,
-            )
-            if total_match:
-                total_paid = parse_inr_amount(total_match.group(1))
-            else:
-                amounts = [val for val in extract_all_inr_amounts(body_text) if val > 0]
-                if amounts:
-                    total_paid = amounts[-1]
-
+        items, charges, discounts, total_paid = extract_uber_financials(
+            pairs, body_text, vehicle_type
+        )
         if total_paid is None:
             return None
-
-        items = granular_fare_items if granular_fare_items else ([summary_fare_item] if summary_fare_item else [])
-        taxes = resolve_tax_total(explicit_tax_total, tax_components)
-        charges = BillCharges(
-            platform_fee=platform_fee,
-            surge_fee=surge_fee,
-            convenience_fee=convenience_fee,
-            taxes=taxes,
-            tip=tip,
-            other_charges=other_charges,
-        )
-        discounts = BillDiscounts(
-            coupon_discount=coupon_discount,
-            cashback=cashback,
-            other_discount=other_discount,
-        )
         if not items and charges.total_charges == 0.0 and total_paid == 0.0:
             return None
 

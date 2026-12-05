@@ -16,10 +16,12 @@ from pymongo.errors import DuplicateKeyError
 from app.config import Settings, get_settings
 from app.models.bill import Bill
 from app.models.common import ensure_utc, utc_now
-from app.models.enums import DetailLevel, ProcessedEmailStatus, SourceType, SyncStatus
+from app.models.enums import DetailLevel, ProcessedEmailStatus, SyncStatus
 from app.models.oauth import OAuthCredential
 from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
 from app.models.sync_state import SyncState
+from app.parsers.base import is_non_receipt_subject
+from app.parsers.pdf_parser import PDFParserError, parse_pdf_bytes
 from app.parsers.registry import (
     SenderClassification,
     build_gmail_sender_query,
@@ -36,7 +38,10 @@ from app.schemas.sync import (
     SyncStatusOverviewResponse,
     SyncTriggerResponse,
 )
-from app.services.bill_service import parse_object_id, resolve_canonical_merchant
+from app.services.bill_service import (
+    parse_object_id,
+    persist_parsed_bill,
+)
 from app.services.gmail import (
     GMAIL_SYNC_SOURCE,
     GOOGLE_GMAIL_PROVIDER,
@@ -282,72 +287,88 @@ async def _upsert_processed_email(
         return concurrent
 
 
-def _should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
-    """Return True when a newly parsed bill offers richer detail than an existing record."""
-    if existing.detail_level != DetailLevel.FULL and candidate.detail_level == DetailLevel.FULL:
-        return True
-    if existing.detail_level == DetailLevel.TOTALS_ONLY and len(candidate.items) > len(existing.items):
-        return True
-    return False
+_DETAIL_LEVEL_RANK: dict[DetailLevel, int] = {
+    DetailLevel.TOTALS_ONLY: 1,
+    DetailLevel.PARSED_NEEDS_CHECK: 2,
+    DetailLevel.FULL: 3,
+}
 
 
-async def _persist_bill_from_parser(
-    bill: Bill,
+def _bill_quality_key(bill: Bill) -> tuple[int, int]:
+    """Rank parsed bills by detail completeness and item coverage."""
+    return (_DETAIL_LEVEL_RANK.get(bill.detail_level, 0), len(bill.items))
+
+
+async def _try_parse_pdf_attachments(
     *,
+    attachments: list[ExtractedAttachment],
+    service_slug: str,
+    received_at: datetime,
     gmail_message_id: str,
-) -> tuple[Bill, bool, bool]:
-    """Attach source metadata and save or upgrade a parser-extracted Bill idempotently."""
-    bill.source_email_id = gmail_message_id
-    if bill.source_type != SourceType.PDF:
-        bill.source_type = SourceType.EMAIL
-    if bill.canonical_merchant is None:
-        bill.canonical_merchant = await resolve_canonical_merchant(
-            bill.source_service,
-            bill.merchant_name,
-        )
+) -> tuple[Bill | None, str | None]:
+    """Attempt PDF extraction across all downloaded PDF attachments on an email."""
+    pdf_candidates: list[Bill] = []
+    last_error: str | None = None
 
-    existing_by_email = await Bill.find_one(Bill.source_email_id == gmail_message_id)
-    if existing_by_email is not None:
-        if _should_upgrade_existing_bill(existing_by_email, bill):
-            _apply_bill_upgrade(existing_by_email, bill)
-            await existing_by_email.save()
-            return existing_by_email, False, True
-        return existing_by_email, False, False
+    for att in attachments:
+        if not att.is_pdf or not att.data:
+            continue
+        try:
+            parsed = await parse_pdf_bytes(
+                att.data,
+                filename=att.filename,
+                received_at=received_at,
+                service_hint=service_slug,
+                source_email_id=gmail_message_id,
+                raise_on_empty_bill=False,
+            )
+            if parsed.bill is not None:
+                pdf_candidates.append(parsed.bill)
+            else:
+                last_error = (
+                    f"PDF attachment '{att.filename}' did not contain recognizable bill data."
+                )
+        except PDFParserError as exc:
+            last_error = f"PDF attachment '{att.filename}': {exc}"
+            logger.warning(
+                "PDF parse failed for Gmail message %s (%s): %s",
+                gmail_message_id,
+                att.filename,
+                exc,
+            )
 
-    if bill.order_ref:
-        existing_by_order = await Bill.find_one(
-            {
-                "source_service": bill.source_service,
-                "order_ref": bill.order_ref,
-            }
-        )
-        if existing_by_order is not None:
-            if _should_upgrade_existing_bill(existing_by_order, bill):
-                _apply_bill_upgrade(existing_by_order, bill)
-                await existing_by_order.save()
-                return existing_by_order, False, True
-            return existing_by_order, False, False
+    if not pdf_candidates:
+        return None, last_error
 
-    await bill.insert()
-    return bill, True, False
+    best_pdf = max(pdf_candidates, key=_bill_quality_key)
+    return best_pdf, None
 
 
-def _apply_bill_upgrade(target: Bill, source: Bill) -> None:
-    """Copy richer extracted fields onto an existing lower-detail Bill."""
-    target.merchant_name = source.merchant_name
-    if source.canonical_merchant is not None:
-        target.canonical_merchant = source.canonical_merchant
-    target.order_date = source.order_date
-    target.items = source.items
-    target.charges = source.charges
-    target.discounts = source.discounts
-    target.total_paid = source.total_paid
-    if source.payment_method is not None:
-        target.payment_method = source.payment_method
-    target.detail_level = source.detail_level
-    target.metadata = {**target.metadata, **source.metadata}
-    target.parser_version = source.parser_version
-    target.parsed_at = source.parsed_at
+def _select_preferred_bill(
+    *,
+    pdf_bill: Bill | None,
+    html_bill: Bill | None,
+) -> Bill | None:
+    """Prefer parsed PDF bill over HTML body when both exist (without discarding FULL detail for TOTALS_ONLY)."""
+    if pdf_bill is None:
+        return html_bill
+    if html_bill is None:
+        return pdf_bill
+
+    pdf_rank = _DETAIL_LEVEL_RANK.get(pdf_bill.detail_level, 0)
+    html_rank = _DETAIL_LEVEL_RANK.get(html_bill.detail_level, 0)
+    if pdf_rank >= html_rank:
+        if not pdf_bill.order_ref and html_bill.order_ref:
+            pdf_bill.order_ref = html_bill.order_ref
+        if not pdf_bill.payment_method and html_bill.payment_method:
+            pdf_bill.payment_method = html_bill.payment_method
+        return pdf_bill
+
+    if pdf_bill.metadata:
+        for key in ("pdf_filename", "pdf_sha256", "pdf_page_count"):
+            if key in pdf_bill.metadata and key not in html_bill.metadata:
+                html_bill.metadata[key] = pdf_bill.metadata[key]
+    return html_bill
 
 
 async def _try_parse_email_to_bill(
@@ -359,16 +380,13 @@ async def _try_parse_email_to_bill(
     html_content: str | None,
     text_content: str | None,
     gmail_message_id: str,
+    attachments: list[ExtractedAttachment] | None = None,
 ) -> tuple[ProcessedEmailStatus, str | None, str | None, bool, bool]:
-    """Pass extracted email body to a registered service parser if available (PR 5+).
+    """Parse PDF attachments (preferred) and/or email body into a structured Bill.
 
     Returns (status, bill_id, error_or_reason, bill_created, bill_upgraded).
     """
-    parser = get_parser(service_slug)
-    if parser is None:
-        return ProcessedEmailStatus.PENDING, None, None, False, False
-
-    if not await parser.can_parse(sender, subject):
+    if is_non_receipt_subject(subject):
         logger.info(
             "Skipped non-receipt email %s for service '%s' (subject=%r)",
             gmail_message_id,
@@ -383,22 +401,61 @@ async def _try_parse_email_to_bill(
             False,
         )
 
-    body_to_parse = html_content or text_content
-    if not body_to_parse:
-        logger.warning(
-            "Failed parsing email %s for service '%s': empty HTML and plain-text body",
+    parser = get_parser(service_slug)
+    pdf_attachments = [att for att in (attachments or []) if att.is_pdf and att.data]
+    has_pdf_bytes = bool(pdf_attachments)
+    html_allowed = bool(parser is not None and await parser.can_parse(sender, subject))
+
+    if parser is None and not has_pdf_bytes:
+        return ProcessedEmailStatus.PENDING, None, None, False, False
+
+    if not html_allowed and not has_pdf_bytes:
+        logger.info(
+            "Skipped non-receipt email %s for service '%s' (subject=%r)",
             gmail_message_id,
             service_slug,
+            subject[:120],
         )
         return (
-            ProcessedEmailStatus.FAILED,
+            ProcessedEmailStatus.SKIPPED,
             None,
-            "Email had neither HTML nor plain-text body to parse.",
+            f"Message did not match parser receipt rules for '{service_slug}'.",
             False,
             False,
         )
 
-    parsed_bill = await parser.parse(body_to_parse, subject, received_at)
+    pdf_bill: Bill | None = None
+    pdf_error: str | None = None
+    if has_pdf_bytes and _is_pdf_parser_available():
+        pdf_bill, pdf_error = await _try_parse_pdf_attachments(
+            attachments=pdf_attachments,
+            service_slug=service_slug,
+            received_at=received_at,
+            gmail_message_id=gmail_message_id,
+        )
+
+    html_bill: Bill | None = None
+    body_to_parse = html_content or text_content
+    if html_allowed and parser is not None and body_to_parse:
+        html_bill = await parser.parse(body_to_parse, subject, received_at)
+
+    if not body_to_parse and pdf_bill is None:
+        detail = pdf_error or "Email had neither HTML, plain-text body, nor parseable PDF attachment."
+        logger.warning(
+            "Failed parsing email %s for service '%s': %s",
+            gmail_message_id,
+            service_slug,
+            detail,
+        )
+        return (
+            ProcessedEmailStatus.FAILED,
+            None,
+            detail,
+            False,
+            False,
+        )
+
+    parsed_bill = _select_preferred_bill(pdf_bill=pdf_bill, html_bill=html_bill)
     if parsed_bill is None:
         logger.info(
             "No bill data extracted from email %s by '%s' parser (subject=%r)",
@@ -409,23 +466,24 @@ async def _try_parse_email_to_bill(
         return (
             ProcessedEmailStatus.SKIPPED,
             None,
-            f"No bill data extracted by '{service_slug}' parser.",
+            pdf_error or f"No bill data extracted by '{service_slug}' parser.",
             False,
             False,
         )
 
     if parsed_bill.detail_level == DetailLevel.PARSED_NEEDS_CHECK:
         logger.warning(
-            "Bill validation mismatch on email %s (%s): items=%.2f charges=%.2f upfront_discount=%.2f total_paid=%.2f",
+            "Bill validation mismatch on email %s (%s, source=%s): items=%.2f charges=%.2f upfront_discount=%.2f total_paid=%.2f",
             gmail_message_id,
             service_slug,
+            parsed_bill.source_type,
             parsed_bill.items_subtotal,
             parsed_bill.charges.total_charges,
             parsed_bill.discounts.upfront_discount,
             parsed_bill.total_paid,
         )
 
-    saved_bill, created, upgraded = await _persist_bill_from_parser(
+    saved_bill, created, upgraded = await persist_parsed_bill(
         parsed_bill,
         gmail_message_id=gmail_message_id,
     )
@@ -450,6 +508,8 @@ def _should_skip_existing_email(
                 return False
         return True
     if existing.status == ProcessedEmailStatus.PENDING:
+        if existing.has_pdf_attachment and _is_pdf_parser_available():
+            return False
         return get_parser(existing.service_detected or "") is None
     if existing.status == ProcessedEmailStatus.FAILED:
         return not retry_failed
@@ -477,11 +537,17 @@ async def _process_single_message(
                 already_synced_skipped=True,
             )
 
+        has_undownloaded_pdf = (
+            download_pdfs
+            and existing.has_pdf_attachment
+            and not any(att.sha256 for att in existing.attachments if att.is_pdf)
+        )
         if (
             existing.status == ProcessedEmailStatus.PENDING
             and existing.service_detected
             and (existing.raw_html or existing.raw_text)
             and get_parser(existing.service_detected) is not None
+            and not has_undownloaded_pdf
         ):
             status, bill_id, note, created, _ = await _try_parse_email_to_bill(
                 service_slug=existing.service_detected,
@@ -623,6 +689,7 @@ async def _process_single_message(
         html_content=raw_html,
         text_content=raw_text,
         gmail_message_id=msg_id,
+        attachments=extracted_attachments,
     )
 
     await _upsert_processed_email(
@@ -738,11 +805,19 @@ async def _execute_sync_run(
                 {"status": ProcessedEmailStatus.PENDING.value}
             ).to_list()
             for doc in pending_backlog:
-                if (
-                    doc.gmail_message_id not in seen_candidate_ids
-                    and doc.service_detected
+                can_parse_body = bool(
+                    doc.service_detected
                     and (doc.raw_html or doc.raw_text)
                     and get_parser(doc.service_detected) is not None
+                )
+                can_parse_pdf = bool(
+                    doc.service_detected
+                    and doc.has_pdf_attachment
+                    and _is_pdf_parser_available()
+                )
+                if (
+                    doc.gmail_message_id not in seen_candidate_ids
+                    and (can_parse_body or can_parse_pdf)
                 ):
                     candidate_ids.append(doc.gmail_message_id)
                     seen_candidate_ids.add(doc.gmail_message_id)

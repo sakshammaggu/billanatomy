@@ -243,3 +243,23 @@ class BillListResponse(BaseModel):
     page: int = Field(..., ge=1)
     limit: int = Field(..., ge=1)
     has_more: bool
+
+
+class PDFUploadResponse(BaseModel):
+    """Response returned by POST /api/bills/upload-pdf after PDF extraction and parsing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    saved: bool
+    deduplicated: bool = False
+    upgraded: bool = False
+    detected_service: str
+    vertical: str
+    filename: str
+    sha256: str
+    page_count: int = Field(..., ge=1)
+    extraction_method: str
+    warnings: list[str] = Field(default_factory=list)
+    message: str
+    bill: BillResponse | None = None
+    preview: BillFields | None = None

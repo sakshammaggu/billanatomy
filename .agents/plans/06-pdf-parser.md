@@ -34,7 +34,7 @@ Parse PDF invoice attachments from emails to extract bill data.
 ---
 
 ## Acceptance Criteria
-- [ ] PDF text extraction works
-- [ ] Service identification from content
-- [ ] Bill creation from PDF
-- [ ] Upload endpoint processes PDFs
+- [x] PDF text extraction works
+- [x] Service identification from content
+- [x] Bill creation from PDF
+- [x] Upload endpoint processes PDFs
