@@ -147,39 +147,31 @@ def _extract_event_details(
     }
 
 
-def _extract_district_items(
-    soup: BeautifulSoup,
-    html_content: str,
-    pairs: list[tuple[str, str]],
-    *,
-    event_type: str,
-    reported_item_total: float | None,
-) -> list[BillItem]:
-    """Extract ticket/pass and F&B add-on items from tables or labeled ticket rows."""
-    table_items = extract_order_items(
-        soup,
-        html_content,
-        default_category=event_type,
-        reported_item_total=reported_item_total,
-    )
-    if table_items:
-        adjusted: list[BillItem] = []
-        for item in table_items:
-            cat = "food_and_beverage" if _FNB_ROW_RE.search(item.name) else event_type
-            qty = item.quantity
-            unit_price = item.unit_price
-            if qty == 1:
-                qty_hint = _TICKET_QTY_HINT_RE.search(item.name)
-                if qty_hint:
-                    parsed_qty = int(qty_hint.group("qty"))
-                    if 1 <= parsed_qty <= 50:
-                        qty = parsed_qty
-                        unit_price = round_currency(item.line_total / qty)
-            adjusted.append(
-                item.model_copy(update={"category": cat, "quantity": qty, "unit_price": unit_price})
-            )
-        return adjusted
+def categorize_district_items(items: list[BillItem], event_type: str) -> list[BillItem]:
+    """Classify District items into event tickets vs F&B add-ons and refine ticket quantities."""
+    adjusted: list[BillItem] = []
+    for item in items:
+        cat = "food_and_beverage" if _FNB_ROW_RE.search(item.name) else event_type
+        qty = item.quantity
+        unit_price = item.unit_price
+        if qty == 1:
+            qty_hint = _TICKET_QTY_HINT_RE.search(item.name)
+            if qty_hint:
+                parsed_qty = int(qty_hint.group("qty"))
+                if 1 <= parsed_qty <= 50:
+                    qty = parsed_qty
+                    unit_price = round_currency(item.line_total / qty)
+        adjusted.append(
+            item.model_copy(update={"category": cat, "quantity": qty, "unit_price": unit_price})
+        )
+    return adjusted
 
+
+def extract_district_labeled_items(
+    pairs: list[tuple[str, str]],
+    event_type: str,
+) -> list[BillItem]:
+    """Extract District ticket/pass and F&B items from labeled key-value pairs."""
     labeled_items: list[BillItem] = []
     for label, value in pairs:
         low = label.lower()
@@ -204,6 +196,26 @@ def _extract_district_items(
             )
         )
     return labeled_items
+
+
+def _extract_district_items(
+    soup: BeautifulSoup,
+    html_content: str,
+    pairs: list[tuple[str, str]],
+    *,
+    event_type: str,
+    reported_item_total: float | None,
+) -> list[BillItem]:
+    """Extract ticket/pass and F&B add-on items from tables or labeled ticket rows."""
+    table_items = extract_order_items(
+        soup,
+        html_content,
+        default_category=event_type,
+        reported_item_total=reported_item_total,
+    )
+    if table_items:
+        return categorize_district_items(table_items, event_type)
+    return extract_district_labeled_items(pairs, event_type)
 
 
 class DistrictEmailParser(BaseEmailParser):
