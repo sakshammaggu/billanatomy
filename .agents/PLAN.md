@@ -74,6 +74,7 @@ billanatomy/
 │       │   │   │   └── health.py
 │       │   │   ├── services/         # Business logic
 │       │   │   │   ├── bill_service.py
+│       │   │   │   ├── blinkit_invoice.py # Blinkit email-link -> PDF redirect fetcher
 │       │   │   │   ├── gmail.py      # Gmail API client
 │       │   │   │   ├── status_service.py # Runtime route/parser/DB status aggregator
 │       │   │   │   ├── sync_engine.py
@@ -169,7 +170,7 @@ Each PR maps to one plan file. PRs are ordered by dependency — each builds on 
 | **PR 5** | `feat/email-parsers` | [05-email-parsers.md](plans/05-email-parsers.md) | HTML email parser framework + Wave 1 parsers: Zomato, Uber, Blinkit, District ✅ | PR 4 |
 | **PR 6** | `feat/pdf-parser` | [06-pdf-parser.md](plans/06-pdf-parser.md) | PDF attachment extraction + parsing for Wave 1 invoice PDFs & upload endpoint ✅ | PR 5 |
 | **PR 7** | `feat/bill-api` | [07-bill-api.md](plans/07-bill-api.md) | Bills CRUD API: list, filter (incl. service subsections), aggregate, detail, manual edit endpoints ✅ | PR 6 |
-| **PR 8** | `feat/frontend-foundation` | [08-frontend-foundation.md](plans/08-frontend-foundation.md) | App shell upgrades: collapsible vertical subsections in Sidebar, ServiceSubsectionBar, KPI/Bill cards, OrderDetailDrawer | PR 7 |
+| **PR 8** | `feat/frontend-foundation` | [08-frontend-foundation.md](plans/08-frontend-foundation.md) | App shell upgrades (collapsible vertical subsections in Sidebar, ServiceSubsectionBar, KPI/Bill cards, OrderDetailDrawer) + Blinkit email-link PDF invoice scraper & sync integration | PR 7 |
 | **PR 9** | `feat/dashboard-overview` | [09-dashboard-overview.md](plans/09-dashboard-overview.md) | Overview dashboard: KPI cards, spend-by-vertical chart, recent orders, detail coverage | PR 8 |
 | **PR 10** | `feat/food-vertical` | [10-food-vertical.md](plans/10-food-vertical.md) | Food page + subsections: `/food` & `/food/zomato` active, Swiggy disabled with `Soon` tag | PR 9 |
 | **PR 11** | `feat/rides-vertical` | [11-rides-vertical.md](plans/11-rides-vertical.md) | Rides page + subsections: `/rides` & `/rides/uber` active, Rapido disabled with `Soon` tag | PR 9 |
@@ -250,6 +251,6 @@ BILLANATOMY_JWT_SECRET             — JWT signing secret for session tokens
 2. **Beanie ODM** — async MongoDB ODM built on PyMongo Async (`pymongo.AsyncMongoClient`), works naturally with FastAPI
 3. **Shadcn/ui + Tailwind** — modern, composable, not funky
 4. **Recharts** — lightweight, React-native charting library
-5. **Email-first approach** — Gmail API as primary data source, with PDF fallback
+5. **Email-first approach** — Gmail API as primary data source, with inline PDF attachments and redirected invoice-link PDF fetching (e.g., Blinkit) plus manual PDF fallback
 6. **Manual sync first** — sync button on demand; automatic sync deferred to later phase
 7. **PR-driven development** — each feature is a reviewable, trackable PR

@@ -35,7 +35,7 @@ Restaurant, items×qty, delivery/platform/packaging, taxes, coupon, tip, total, 
 Pickup/drop, distance/duration, base fare, surge, taxes, tip, total, trip ID (stored in `bill.metadata`)
 
 ### 3. Blinkit (`parsers/blinkit.py` — Quick Commerce)
-Items×qty, handling/delivery/small-cart fee, discounts, total, order ID
+Items×qty, handling/delivery/small-cart fee, discounts, total, order ID, plus `extract_blinkit_invoice_links` for emails that link to a hosted PDF invoice (resolved during sync in PR 8 via `services/blinkit_invoice.py`).
 
 ### 4. District (`parsers/district.py` — Events)
 Venue, event type, ticket price, convenience fee, taxes, total, booking ID (stored in `bill.metadata`)

@@ -26,6 +26,7 @@ Parse PDF invoice attachments from emails to extract bill data.
 - Check email attachments for PDFs during sync
 - Download, parse, create Bill
 - Prefer PDF over email body when both exist
+- For Blinkit emails without an inline PDF attachment that include an invoice download link, `services/blinkit_invoice.py` (added in PR 8) follows redirects securely, downloads the hosted PDF, and passes it into `parse_pdf_bytes`
 
 ### 4. Upload Endpoint
 - `POST /api/bills/upload-pdf` — Accept PDF upload

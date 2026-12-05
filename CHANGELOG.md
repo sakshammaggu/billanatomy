@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- **PR 8 — Frontend Foundation & Blinkit Email-Link PDF Invoice Scraper**
+  - **Blinkit Email-Link Invoice PDF Scraper & Sync Pipeline**:
+    - Added `extract_blinkit_invoice_links` (`app/parsers/blinkit.py`) to locate and rank invoice/PDF download links in Blinkit emails while filtering out unsubscribe, social, privacy, and noise links.
+    - Added SSRF-safe `app/services/blinkit_invoice.py` (`validate_public_invoice_url`, `fetch_pdf_from_url`, `fetch_blinkit_invoice_pdf_from_email`) following bounded HTTP redirect chains (301/302/303/307/308) and HTML meta-refresh / iframe / JS viewer interstitials with literal + DNS private-IP rejection on every hop, size/timeout caps, and transient retry backoff.
+    - Expanded Blinkit sender/domain/subdomain matching (`app/models/catalog.py`, `app/parsers/registry.py`, `app/parsers/blinkit.py`) across `blinkit.com` (including subdomains like `mail.blinkit.com`), `grofers.com`, and `blinkcommerce.com`, plus configurable settings in `app/config.py`.
+    - Wired Blinkit linked-PDF downloading into `app/services/sync_engine.py` (during `POST /api/sync/trigger`, backlog draining of prior link-only skipped emails, `TOTALS_ONLY` → `FULL` bill upgrades, and offline `POST /api/sync/reparse`), persisting `invoice_link_url` & `fetched_pdf_sha256` on `ProcessedEmail` (`app/models/processed_email.py`, `app/schemas/sync.py`) and source-link attribution in `Bill.metadata`.
+    - Enhanced `app/parsers/base.py` & `app/parsers/pdf_parser.py` to exclude standalone `"Total"` summary rows from line items and reconcile multi-page split Blinkit GST PDFs (`Goods` + `Services` invoices).
+    - Added comprehensive unit & integration tests (`tests/test_blinkit_invoice_fetcher.py`, updated `tests/test_parser_registry.py`, `tests/test_pdf_parser.py`, `tests/test_sync_engine.py` — `91 passed`).
+  - **Frontend Foundation (`billanatomy/src/frontend`)**:
+    - Upgraded `Sidebar.tsx` with collapsible service subsections under active verticals (`Food`, `Rides`, `Quick Commerce`, `Events`), Wave 1 indicators, and Wave 2 disabled `Soon` tabs, plus auto-hiding sub-items in 64px collapsed mode.
+    - Added `ServiceSubsectionBar.tsx` and `ComingSoonServiceState.tsx` (`src/components/layout/`), plus quick Gmail Sync trigger and action slot in `Header.tsx` (`AppShell.tsx`).
+    - Built reusable `KPICard.tsx`, `EmptyState.tsx`, and `LoadingSkeleton.tsx` (`src/components/dashboard/`), plus `BillCard.tsx`, `DetailLevelBadge.tsx`, `StarRating.tsx`, and interactive `OrderDetailDrawer.tsx` (`src/components/bills/`) wired to `GET /api/bills`, `GET /api/bills/{bill_id}`, `PATCH /api/bills/{bill_id}`, and `POST /api/bills/upload-pdf` via `src/lib/api.ts` and `src/hooks/useBills.ts`.
+    - Upgraded `/` (`src/app/page.tsx`) with `KPICard` strip, `Recent Captured Bills` preview with interactive vertical/service subsection filtering, PDF upload button, and `OrderDetailDrawer` inspection/review.
+
 - **PR 7 — Bills CRUD & Aggregations REST API**
   - Mounted complete Bills CRUD endpoints in `app/api/bills.py`: `GET /api/bills` (multi-service/multi-vertical/multi-tag filtering, inclusive `YYYY-MM-DD` date bounds, amount range, detail/review/rating/source filters, full-text substring search, deterministic sorting, and pagination), `POST /api/bills` (manual bill creation with `source_type="manual"` / `detail_level="full"` defaults, vertical inference, merchant canonicalization, and `409 Conflict` duplicate guard), `GET /api/bills/{bill_id}`, `PATCH /api/bills/{bill_id}`, and `DELETE /api/bills/{bill_id}` (`BillDeleteResponse`).
   - Fixed `update_bill` (`app/services/bill_service.py`) to preserve nested `BillCharges`/`BillDiscounts`/`BillItem` Pydantic model instances across partial updates, refresh `canonical_merchant` when `merchant_name` changes, and reject explicit `null` for non-nullable `BillUpdate` fields (`app/schemas/bill.py`).

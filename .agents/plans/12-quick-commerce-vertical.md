@@ -6,6 +6,8 @@
 ## Goal
 Quick Commerce vertical (`/quick-commerce`) with **Blinkit** (`/quick-commerce/blinkit` active) — basket analysis, small-cart fees, item tracking.
 
+> **Ingestion Note (PR 8):** Blinkit order emails often deliver an invoice download link instead of an inline PDF attachment; `sync_engine` resolves those links via `app/services/blinkit_invoice.py`, downloads the PDF invoice, and extracts full item/fee/tax details into MongoDB.
+
 ---
 
 ## Layout & Subsections
