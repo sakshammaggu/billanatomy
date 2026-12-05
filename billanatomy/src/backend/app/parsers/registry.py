@@ -33,7 +33,7 @@ class SenderClassification:
     service: str
     vertical: str
     matched_sender: str
-    match_reason: Literal["exact_sender", "domain_receipt"]
+    match_reason: Literal["exact_sender", "domain_receipt", "subject_receipt"]
     is_active: bool
 
 
@@ -219,6 +219,19 @@ def classify_email(
             is_active=domain_match.is_active,
         )
 
+    blinkit_def = SERVICE_CATALOG.get(ServiceName.BLINKIT)
+    if blinkit_def is not None and (not active_only or blinkit_def.is_active):
+        from app.parsers.blinkit import is_blinkit_subject_receipt
+
+        if is_blinkit_subject_receipt(sender, subject, has_pdf=has_pdf):
+            return SenderClassification(
+                service=blinkit_def.id.value,
+                vertical=blinkit_def.vertical.value,
+                matched_sender=sender_email,
+                match_reason="subject_receipt",
+                is_active=blinkit_def.is_active,
+            )
+
     return None
 
 
@@ -242,6 +255,11 @@ def build_gmail_sender_query(
         raise ValueError("No known senders configured in active SERVICE_CATALOG.")
 
     sender_clause = f"from:({' OR '.join(senders)})"
+    if blinkit_def is not None and (not active_only or blinkit_def.is_active):
+        sender_clause = (
+            f"({sender_clause} OR "
+            "subject:(blinkit (invoice OR receipt OR order OR bill OR pdf OR retailforwardorder)))"
+        )
     if days_back is not None:
         if days_back < 1:
             raise ValueError("days_back must be >= 1")

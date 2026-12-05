@@ -88,27 +88,39 @@ class FetchedBlinkitPDF:
     redirects_followed: int = 0
 
 
+_NAT64_WELL_KNOWN_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _unwrap_embedded_ipv4(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Unwrap IPv4-mapped (::ffff:0:0/96) or RFC 6052 NAT64 (64:ff9b::/96) IPv6 addresses."""
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            return ip_obj.ipv4_mapped
+        if ip_obj in _NAT64_WELL_KNOWN_NETWORK:
+            return ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
+    return ip_obj
+
+
 def _ensure_public_ip(ip_str: str) -> None:
     """Reject loopback, private, link-local, multicast, reserved, or unspecified IPs."""
     cleaned_ip = ip_str.split("%", 1)[0].strip("[]")
     ip_obj = ipaddress.ip_address(cleaned_ip)
-    targets: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip_obj]
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        targets.append(ip_obj.ipv4_mapped)
-    for target in targets:
-        if (
-            target.is_private
-            or target.is_loopback
-            or target.is_link_local
-            or target.is_multicast
-            or target.is_reserved
-            or target.is_unspecified
-            or not target.is_global
-        ):
-            raise BlinkitInvoiceFetchError(
-                f"Blocked non-public IP address '{ip_obj}' while resolving invoice link.",
-                retryable=False,
-            )
+    target = _unwrap_embedded_ipv4(ip_obj)
+    if (
+        target.is_private
+        or target.is_loopback
+        or target.is_link_local
+        or target.is_multicast
+        or target.is_reserved
+        or target.is_unspecified
+        or not target.is_global
+    ):
+        raise BlinkitInvoiceFetchError(
+            f"Blocked non-public IP address '{ip_obj}' while resolving invoice link.",
+            retryable=False,
+        )
 
 
 def _resolve_and_validate_host_ips(hostname: str, port: int) -> None:
@@ -402,6 +414,12 @@ async def fetch_pdf_from_url(
                 continue
 
             if status_code >= 400:
+                body_hint = payload[:1024].decode("utf-8", errors="ignore")
+                if "ExpiredToken" in body_hint or "Request has expired" in body_hint:
+                    raise BlinkitInvoiceFetchError(
+                        f"Blinkit invoice link returned HTTP {status_code} (pre-signed URL expired).",
+                        retryable=False,
+                    )
                 raise BlinkitInvoiceFetchError(
                     f"Blinkit invoice URL returned HTTP {status_code}.",
                     retryable=False,

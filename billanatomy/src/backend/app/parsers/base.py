@@ -144,7 +144,7 @@ DEFAULT_RECEIPT_SUBJECT_KEYWORDS: tuple[str, ...] = (
 
 NON_ITEM_LABEL_RE = re.compile(
     r"(?:^total(?:\s*\([^)]*\))?$|^(?:invoice|total)\s+(?:value|amount|invoice\s+value)$|\b(?:"
-    r"item(?:s)?\s*(?:total|bill|sub[\s-]*total)|food\s*total|cart\s*total|product\s*total|ticket(?:s)?\s*total|"
+    r"item(?:\(s\)|s)?\s*(?:total|bill|sub[\s-]*total)|food\s*total|cart\s*total|product\s*total|ticket(?:s)?\s*total|"
     r"total\s*mrp|sub[\s-]*total|grand\s*total|bill\s*total|order\s*total|invoice\s*total|total\s*invoice\s*value|"
     r"net\s*(?:amount|payable|total)|total\s*(?:paid|payable|amount|bill|charges?|savings?|discount|tax(?:es)?)|"
     r"amount\s*(?:paid|payable|charged|due)|to\s*pay|paid\s*(?:via|using|with|by)|"
@@ -894,6 +894,7 @@ def extract_retail_financials(
 ) -> RetailFinancials:
     """Extract normalized charges, discounts, subtotal, and grand total from receipt rows."""
     delivery_fee = 0.0
+    delivery_waiver = 0.0
     platform_fee = 0.0
     handling_fee = 0.0
     small_cart_fee = 0.0
@@ -928,10 +929,29 @@ def extract_retail_financials(
                 savings_callout = round_currency(abs(amt))
             continue
 
-        if any(
+        is_charge_subtotal = any(
+            k in low
+            for k in (
+                "delivery",
+                "packaging",
+                "packing",
+                "handling",
+                "platform",
+                "convenience",
+                "shipping",
+                "small cart",
+                "low cart",
+                "surge",
+                "fee",
+                "charge",
+                "tax",
+            )
+        )
+        if not is_charge_subtotal and any(
             k in low
             for k in (
                 "item total",
+                "item(s) total",
                 "item bill",
                 "items total",
                 "sub total",
@@ -1034,11 +1054,15 @@ def extract_retail_financials(
                 coupon_discount = round_currency(coupon_discount + abs(amt))
             continue
 
+        if "free delivery" in low:
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and abs(amt) > 0:
+                delivery_waiver = round_currency(delivery_waiver + abs(amt))
+            continue
+
         if any(k in low for k in ("discount", "credits", "gold benefit", "pro discount", "bank offer", "offer")):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt != 0.0:
-                if "free delivery" in low and abs(amt) > 0:
-                    continue
                 other_discount = round_currency(other_discount + abs(amt))
             continue
 
@@ -1111,6 +1135,9 @@ def extract_retail_financials(
                 elif amt < 0:
                     other_discount = round_currency(other_discount + abs(amt))
             continue
+
+    if delivery_waiver > 0.0:
+        delivery_fee = round_currency(max(0.0, delivery_fee - delivery_waiver))
 
     taxes = resolve_tax_total(explicit_tax_total, tax_components)
     total_paid = pick_best_total(total_candidates)

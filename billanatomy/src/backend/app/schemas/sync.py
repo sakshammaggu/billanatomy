@@ -120,6 +120,7 @@ class SyncTriggerRequest(BaseModel):
     query: str | None = Field(default=None, max_length=500)
     force_full_backfill: bool = False
     retry_failed: bool = True
+    upgrade_incomplete: bool = False
     background: bool = False
 
 
@@ -135,6 +136,7 @@ class SyncRunSummary(BaseModel):
     skipped: int = Field(default=0, ge=0)
     pending_parse: int = Field(default=0, ge=0)
     bills_created: int = Field(default=0, ge=0)
+    bills_upgraded: int = Field(default=0, ge=0)
     already_synced_skipped: int = Field(default=0, ge=0)
     last_history_id: str | None = None
     started_at: datetime
@@ -175,6 +177,7 @@ class SyncReparseRequest(BaseModel):
     service: str | None = Field(default=None, max_length=64)
     include_failed: bool = False
     include_skipped: bool = False
+    upgrade_incomplete: bool = False
     limit: int = Field(default=200, ge=1, le=1000)
 
 

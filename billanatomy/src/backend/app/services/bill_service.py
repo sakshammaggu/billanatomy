@@ -250,17 +250,30 @@ async def delete_bill(bill_id: str | PydanticObjectId) -> bool:
     return True
 
 
+_DETAIL_RANK: dict[DetailLevel, int] = {
+    DetailLevel.TOTALS_ONLY: 1,
+    DetailLevel.PARSED_NEEDS_CHECK: 2,
+    DetailLevel.FULL: 3,
+}
+
+
 def should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
-    """Return True when a newly parsed bill offers richer detail or authoritative PDF source."""
+    """Return True when a newly parsed bill offers richer detail, item coverage, or PDF source."""
     if existing.is_reviewed:
         return False
-    if existing.detail_level != DetailLevel.FULL and candidate.detail_level == DetailLevel.FULL:
+    if not existing.items and candidate.items:
         return True
-    if existing.detail_level == DetailLevel.TOTALS_ONLY and len(candidate.items) > len(existing.items):
+    existing_rank = _DETAIL_RANK.get(existing.detail_level, 0)
+    candidate_rank = _DETAIL_RANK.get(candidate.detail_level, 0)
+    if candidate_rank > existing_rank and (
+        len(candidate.items) >= len(existing.items) or not existing.items
+    ):
+        return True
+    if candidate_rank == existing_rank and len(candidate.items) > len(existing.items):
         return True
     if existing.source_type == SourceType.EMAIL and candidate.source_type == SourceType.PDF:
         if (
-            candidate.detail_level == DetailLevel.FULL
+            candidate_rank >= existing_rank
             and len(candidate.items) >= len(existing.items)
         ):
             return True

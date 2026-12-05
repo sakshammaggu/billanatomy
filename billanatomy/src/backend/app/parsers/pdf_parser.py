@@ -80,6 +80,14 @@ _SPACED_CURRENCY_PAIR_RE = re.compile(
     r"^\s*(?P<label>.+?)\s+(?P<value>(?:\(\s*)?[-−+]?\s*(?:₹|rs\.?|inr)\s*[-−+]?\s*[\d,]+(?:\.\d{1,2})?(?:\s*/-)?(?:\s*\))?|FREE)\s*$",
     re.IGNORECASE,
 )
+_STANDALONE_INR_AMOUNT_RE = re.compile(
+    r"^\s*(?:\(\s*)?[-−+]?\s*(?:₹|rs\.?|inr)\s*[-−+]?\s*[\d,]+(?:\.\d{1,2})?(?:\s*/-)?(?:\s*\))?\s*$",
+    re.IGNORECASE,
+)
+_WRAPPED_FINANCIAL_LABEL_RE = re.compile(
+    r"\b(?:packaging|packing|delivery|handling|platform|small\s*cart|low\s*cart|surge|convenience|shipping|gst|cgst|sgst|igst|tax(?:es)?|tip|donation|feeding\s*india|coupon|discount)\b",
+    re.IGNORECASE,
+)
 _BARE_DECIMAL_TOKEN_RE = re.compile(
     r"^\s*(?:\(\s*)?[-−+]?\s*(?:\d{1,3}(?:,\d{2,3})+|\d{1,6})(?:\.\d{1,2})?(?:\s*\))?\s*$"
 )
@@ -943,9 +951,10 @@ def _extract_plain_text_signals(
     acc: _SignalAccumulator,
 ) -> None:
     """Extract fallback colon/currency pairs and inline quantity items from plain PDF text."""
-    for line in content.raw_text.splitlines():
-        cleaned_line = clean_text(line)
-        if not cleaned_line or len(cleaned_line) > 180:
+    raw_lines = [clean_text(line) for line in content.raw_text.splitlines()]
+    non_empty_lines = [line for line in raw_lines if line]
+    for idx, cleaned_line in enumerate(non_empty_lines):
+        if len(cleaned_line) > 180:
             continue
         if cleaned_line.lower() in acc.table_row_signatures:
             continue
@@ -954,10 +963,20 @@ def _extract_plain_text_signals(
         if spaced:
             acc.add_pair(spaced.group("label"), spaced.group("value"), from_structured=False)
         else:
-            _extract_colon_segments(
+            had_colon = _extract_colon_segments(
                 [cleaned_line],
                 lambda l, v: acc.add_pair(l, v, from_structured=False),
             )
+            if (
+                not had_colon
+                and idx + 1 < len(non_empty_lines)
+                and len(cleaned_line) <= 80
+                and not _DATE_OR_CODE_LINE_RE.match(cleaned_line)
+                and _WRAPPED_FINANCIAL_LABEL_RE.search(cleaned_line)
+                and not _STANDALONE_INR_AMOUNT_RE.match(cleaned_line)
+                and _STANDALONE_INR_AMOUNT_RE.match(non_empty_lines[idx + 1])
+            ):
+                acc.add_pair(cleaned_line, non_empty_lines[idx + 1], from_structured=False)
 
         if not collect_inline_items or acc.total_track:
             continue

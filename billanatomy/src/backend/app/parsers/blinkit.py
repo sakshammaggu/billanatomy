@@ -15,12 +15,14 @@ from app.parsers.base import (
     BaseEmailParser,
     build_soup,
     clean_text,
+    decode_rfc2047,
     extract_datetime_from_text,
     extract_label_value_pairs,
     extract_order_items,
     extract_order_ref,
     extract_payment_method,
     extract_retail_financials,
+    extract_sender_email,
     extract_text_lines,
     is_non_receipt_subject,
     looks_like_html,
@@ -40,8 +42,56 @@ _BLINKIT_SUBJECT_KEYWORDS = DEFAULT_RECEIPT_SUBJECT_KEYWORDS + (
 _BLINKIT_ORDER_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bblinkit\s+order\s*(?:id|no\.?|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
     re.compile(r"\border\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
+    re.compile(r"\bretailforwardorder[_\-\s]*([A-Z0-9]{4,36})\b", re.IGNORECASE),
     re.compile(r"\btax\s+invoice\s*(?:no\.?|number|id|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-/]{3,36})\b", re.IGNORECASE),
 )
+
+_BLINKIT_SUBJECT_BRAND_RE = re.compile(r"\bblinkit\b", re.IGNORECASE)
+_BLINKIT_SUBJECT_DOC_RE = re.compile(
+    r"(?:\binvoice\b|tax[\s_-]*invoice|\breceipt\b|\be-?bill\b|retailforwardorder|merged[\._\s-]*pdf|\.pdf\b|\border\b|\bsummary\b)",
+    re.IGNORECASE,
+)
+_BLINKIT_THIRD_PARTY_PAYMENT_SUBJECT_RE = re.compile(
+    r"(?:\bpayment\s+of\b|\bpaid\s+to\s+blinkit\b|\bwas\s+successful\b|\bhiring\b|\binternships?\b|\bposted\s+internships?\b)",
+    re.IGNORECASE,
+)
+_BLINKIT_NON_ORDER_SENDERS = (
+    "amazonpay.in",
+    "paytm.com",
+    "phonepe.com",
+    "internshala.com",
+    "linkedin.com",
+    "icicibank.com",
+    "icicisecurities.com",
+    "hdfcbank.net",
+    "hdfcbank.com",
+    "sbi.co.in",
+    "axisbank.com",
+)
+
+
+def is_blinkit_subject_receipt(
+    sender: str,
+    subject: str,
+    *,
+    has_pdf: bool = False,
+) -> bool:
+    """Match forwarded or user-sent Blinkit order/invoice subject emails while blocking third-party alerts."""
+    decoded = clean_text(decode_rfc2047(subject))
+    if not decoded or not _BLINKIT_SUBJECT_BRAND_RE.search(decoded):
+        return False
+    if is_non_receipt_subject(decoded):
+        return False
+    if _BLINKIT_THIRD_PARTY_PAYMENT_SUBJECT_RE.search(decoded):
+        return False
+
+    sender_email = extract_sender_email(sender)
+    if sender_email and "@" in sender_email:
+        domain = sender_email.rsplit("@", 1)[1].strip().lower()
+        if any(domain == blocked or domain.endswith(f".{blocked}") for blocked in _BLINKIT_NON_ORDER_SENDERS):
+            return False
+
+    return has_pdf or bool(_BLINKIT_SUBJECT_DOC_RE.search(decoded))
 
 _STRONG_INVOICE_LINK_TEXT_RE = re.compile(
     r"\b(?:download\s+(?:tax\s+)?invoice|tax\s+invoice|view\s+(?:tax\s+)?invoice|get\s+invoice|download\s+pdf|invoice\s+pdf|download\s+bill|view\s+bill|e-?invoice)\b",
@@ -222,14 +272,16 @@ class BlinkitEmailParser(BaseEmailParser):
     parser_version: str = "1.0.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
-        """Return True for Blinkit transactional receipt/invoice emails."""
-        return matches_service_email(
+        """Return True for Blinkit transactional receipt/invoice emails or forwarded Blinkit invoice subjects."""
+        if matches_service_email(
             sender,
             subject,
             exact_senders=_BLINKIT_DEF.known_senders,
             domains=("blinkit.com", "grofers.com", "blinkcommerce.com"),
             receipt_keywords=_BLINKIT_SUBJECT_KEYWORDS,
-        )
+        ):
+            return True
+        return is_blinkit_subject_receipt(sender, subject)
 
     async def parse(
         self,

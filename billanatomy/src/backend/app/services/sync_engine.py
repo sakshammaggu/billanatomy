@@ -16,11 +16,11 @@ from pymongo.errors import DuplicateKeyError
 from app.config import Settings, get_settings
 from app.models.bill import Bill
 from app.models.common import ensure_utc, utc_now
-from app.models.enums import DetailLevel, ProcessedEmailStatus, ServiceName, SyncStatus
+from app.models.enums import DetailLevel, ProcessedEmailStatus, ServiceName, SourceType, SyncStatus
 from app.models.oauth import OAuthCredential
 from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
 from app.models.sync_state import SyncState
-from app.parsers.base import extract_order_ref, is_non_receipt_subject
+from app.parsers.base import extract_order_ref, is_non_receipt_subject, round_currency
 from app.parsers.blinkit import _BLINKIT_ORDER_REF_PATTERNS, extract_blinkit_invoice_links
 from app.parsers.pdf_parser import PDFParserError, parse_pdf_bytes
 from app.parsers.registry import (
@@ -106,6 +106,7 @@ class _MessageProcessResult:
     outcome: Literal["processed", "skipped", "failed"]
     is_pending_parse: bool = False
     bill_created: bool = False
+    bill_upgraded: bool = False
     was_previously_counted: bool = False
     already_synced_skipped: bool = False
 
@@ -321,9 +322,14 @@ _DETAIL_LEVEL_RANK: dict[DetailLevel, int] = {
 }
 
 
-def _bill_quality_key(bill: Bill) -> tuple[int, int]:
-    """Rank parsed bills by detail completeness and item coverage."""
-    return (_DETAIL_LEVEL_RANK.get(bill.detail_level, 0), len(bill.items))
+def _bill_quality_key(bill: Bill) -> tuple[int, int, int, float]:
+    """Rank parsed bills preferring itemized orders over 0-item fee invoices, then completeness."""
+    return (
+        1 if bill.items else 0,
+        _DETAIL_LEVEL_RANK.get(bill.detail_level, 0),
+        len(bill.items),
+        round_currency(bill.total_paid),
+    )
 
 
 async def _try_parse_pdf_attachments(
@@ -382,9 +388,17 @@ def _select_preferred_bill(
     if html_bill is None:
         return pdf_bill
 
-    pdf_rank = _DETAIL_LEVEL_RANK.get(pdf_bill.detail_level, 0)
-    html_rank = _DETAIL_LEVEL_RANK.get(html_bill.detail_level, 0)
-    if pdf_rank >= html_rank:
+    pdf_key = (
+        1 if pdf_bill.items else 0,
+        _DETAIL_LEVEL_RANK.get(pdf_bill.detail_level, 0),
+        len(pdf_bill.items),
+    )
+    html_key = (
+        1 if html_bill.items else 0,
+        _DETAIL_LEVEL_RANK.get(html_bill.detail_level, 0),
+        len(html_bill.items),
+    )
+    if pdf_key >= html_key:
         if not pdf_bill.order_ref and html_bill.order_ref:
             pdf_bill.order_ref = html_bill.order_ref
         if not pdf_bill.payment_method and html_bill.payment_method:
@@ -610,13 +624,32 @@ async def _try_parse_email_to_bill(
     )
 
 
+def _is_bill_upgrade_candidate(bill: Bill | None, email_doc: ProcessedEmail) -> bool:
+    """Return True when an existing Bill has room for richer PDF/item extraction."""
+    if bill is None or bill.is_reviewed:
+        return False
+    if bill.detail_level != DetailLevel.FULL:
+        return True
+    if not bill.items and (
+        email_doc.has_pdf_attachment
+        or email_doc.service_detected == ServiceName.BLINKIT.value
+        or bill.source_type != SourceType.PDF
+    ):
+        return True
+    return False
+
+
 def _should_skip_existing_email(
     existing: ProcessedEmail,
     *,
     retry_failed: bool,
+    upgrade_incomplete: bool = False,
+    existing_bill: Bill | None = None,
 ) -> bool:
     """Return True if an already-recorded Gmail message needs no further work in this run."""
     if existing.status == ProcessedEmailStatus.PROCESSED:
+        if upgrade_incomplete and _is_bill_upgrade_candidate(existing_bill, existing):
+            return False
         return True
     if existing.status == ProcessedEmailStatus.SKIPPED:
         if existing.service_detected:
@@ -634,6 +667,15 @@ def _should_skip_existing_email(
                 if existing.raw_html is not None and get_parser(existing.service_detected) is not None:
                     return True
                 return False
+        else:
+            reclassified = classify_email(
+                existing.sender,
+                existing.subject,
+                active_only=True,
+                has_pdf=existing.has_pdf_attachment,
+            )
+            if reclassified is not None:
+                return False
         return True
     if existing.status == ProcessedEmailStatus.PENDING:
         if existing.has_pdf_attachment and _is_pdf_parser_available():
@@ -649,8 +691,10 @@ async def _process_single_message(
     msg_id: str,
     mode: Literal["initial", "incremental", "fallback_backfill"],
     retry_failed: bool,
+    upgrade_incomplete: bool = False,
     download_pdfs: bool,
     prefetched_existing: ProcessedEmail | None,
+    prefetched_bill: Bill | None = None,
     gmail_client: Resource,
     settings: Settings,
 ) -> _MessageProcessResult:
@@ -659,11 +703,39 @@ async def _process_single_message(
         ProcessedEmail.gmail_message_id == msg_id
     )
     if existing is not None:
-        if _should_skip_existing_email(existing, retry_failed=retry_failed):
+        existing_bill = prefetched_bill
+        if (
+            existing_bill is None
+            and upgrade_incomplete
+            and existing.status == ProcessedEmailStatus.PROCESSED
+            and existing.bill_id
+        ):
+            obj_id = parse_object_id(existing.bill_id)
+            if obj_id is not None:
+                existing_bill = await Bill.get(obj_id)
+
+        if _should_skip_existing_email(
+            existing,
+            retry_failed=retry_failed,
+            upgrade_incomplete=upgrade_incomplete,
+            existing_bill=existing_bill,
+        ):
             return _MessageProcessResult(
                 outcome="skipped",
                 already_synced_skipped=True,
             )
+
+        reclassified_service = existing.service_detected
+        if not reclassified_service and existing.status == ProcessedEmailStatus.SKIPPED:
+            reclassified = classify_email(
+                existing.sender,
+                existing.subject,
+                active_only=True,
+                has_pdf=existing.has_pdf_attachment,
+            )
+            if reclassified is not None:
+                reclassified_service = reclassified.service
+                existing.service_detected = reclassified_service
 
         has_undownloaded_pdf = (
             download_pdfs
@@ -677,14 +749,14 @@ async def _process_single_message(
                 ProcessedEmailStatus.SKIPPED,
                 ProcessedEmailStatus.FAILED,
             }
-            and existing.service_detected
+            and reclassified_service
             and (existing.raw_html or existing.raw_text)
-            and get_parser(existing.service_detected) is not None
+            and get_parser(reclassified_service) is not None
             and not has_undownloaded_pdf
         ):
             prev_status = existing.status
             parse_res = await _try_parse_email_to_bill(
-                service_slug=existing.service_detected,
+                service_slug=reclassified_service,
                 sender=existing.sender,
                 subject=existing.subject,
                 received_at=existing.received_at,
@@ -708,6 +780,7 @@ async def _process_single_message(
             return _MessageProcessResult(
                 outcome="processed",
                 bill_created=parse_res.bill_created,
+                bill_upgraded=parse_res.bill_upgraded,
                 was_previously_counted=(prev_status == ProcessedEmailStatus.PENDING),
             )
 
@@ -862,6 +935,7 @@ async def _process_single_message(
         outcome="processed",
         is_pending_parse=(parse_res.status == ProcessedEmailStatus.PENDING),
         bill_created=parse_res.bill_created,
+        bill_upgraded=parse_res.bill_upgraded,
         was_previously_counted=was_previously_counted,
     )
 
@@ -876,11 +950,13 @@ async def _execute_sync_run(
     custom_query: str | None,
     force_full_backfill: bool,
     retry_failed: bool,
+    upgrade_incomplete: bool = False,
 ) -> SyncTriggerResponse:
     """Execute backfill or incremental Gmail sync using an acquired SyncState lock."""
     started_at = utc_now()
     pending_parse = 0
     bills_created = 0
+    bills_upgraded = 0
     already_synced_skipped = 0
 
     try:
@@ -941,6 +1017,7 @@ async def _execute_sync_run(
             ).to_list()
             existing_by_id = {doc.gmail_message_id: doc for doc in existing_docs}
 
+        existing_bills_by_id: dict[str, Bill] = {}
         if not has_custom_query:
             seen_candidate_ids = set(candidate_ids)
             pending_backlog = await ProcessedEmail.find(
@@ -985,6 +1062,58 @@ async def _execute_sync_run(
                         seen_candidate_ids.add(doc.gmail_message_id)
                         existing_by_id[doc.gmail_message_id] = doc
 
+            unclassified_skipped = await ProcessedEmail.find(
+                {
+                    "status": ProcessedEmailStatus.SKIPPED.value,
+                    "service_detected": None,
+                }
+            ).to_list()
+            for doc in unclassified_skipped:
+                if doc.gmail_message_id in seen_candidate_ids:
+                    continue
+                if (
+                    classify_email(
+                        doc.sender,
+                        doc.subject,
+                        active_only=True,
+                        has_pdf=doc.has_pdf_attachment,
+                    )
+                    is not None
+                ):
+                    candidate_ids.append(doc.gmail_message_id)
+                    seen_candidate_ids.add(doc.gmail_message_id)
+                    existing_by_id[doc.gmail_message_id] = doc
+
+            if upgrade_incomplete:
+                candidate_bills = await Bill.find(
+                    {
+                        "is_reviewed": False,
+                        "source_email_id": {"$ne": None},
+                    }
+                ).to_list()
+                incomplete_bills = [
+                    b
+                    for b in candidate_bills
+                    if b.detail_level != DetailLevel.FULL or not b.items
+                ]
+                bill_by_id: dict[str, Bill] = {str(b.id): b for b in incomplete_bills}
+                if bill_by_id:
+                    upgrade_emails = await ProcessedEmail.find(
+                        {
+                            "status": ProcessedEmailStatus.PROCESSED.value,
+                            "bill_id": {"$in": list(bill_by_id.keys())},
+                        }
+                    ).to_list()
+                    for doc in upgrade_emails:
+                        linked = bill_by_id.get(doc.bill_id or "")
+                        if linked is None or not _is_bill_upgrade_candidate(linked, doc):
+                            continue
+                        existing_bills_by_id[str(linked.id)] = linked
+                        if doc.gmail_message_id not in seen_candidate_ids:
+                            candidate_ids.append(doc.gmail_message_id)
+                            seen_candidate_ids.add(doc.gmail_message_id)
+                            existing_by_id[doc.gmail_message_id] = doc
+
         sync_state.current_run_total = len(candidate_ids)
         await sync_state.save()
 
@@ -993,14 +1122,21 @@ async def _execute_sync_run(
 
         for idx, msg_id in enumerate(candidate_ids):
             prefetched_existing = existing_by_id.get(msg_id)
+            prefetched_bill = (
+                existing_bills_by_id.get(prefetched_existing.bill_id)
+                if prefetched_existing is not None and prefetched_existing.bill_id
+                else None
+            )
             did_work = True
             try:
                 result = await _process_single_message(
                     msg_id=msg_id,
                     mode=mode,
                     retry_failed=retry_failed,
+                    upgrade_incomplete=upgrade_incomplete,
                     download_pdfs=download_pdfs,
                     prefetched_existing=prefetched_existing,
+                    prefetched_bill=prefetched_bill,
                     gmail_client=gmail_client,
                     settings=settings,
                 )
@@ -1019,6 +1155,8 @@ async def _execute_sync_run(
                         pending_parse += 1
                     if result.bill_created:
                         bills_created += 1
+                    if result.bill_upgraded:
+                        bills_upgraded += 1
 
             except GmailMessageNotFoundError as exc:
                 logger.info("Skipping vanished Gmail message %s: %s", msg_id, exc)
@@ -1085,6 +1223,7 @@ async def _execute_sync_run(
             skipped=sync_state.current_run_skipped,
             pending_parse=pending_parse,
             bills_created=bills_created,
+            bills_upgraded=bills_upgraded,
             already_synced_skipped=already_synced_skipped,
             last_history_id=sync_state.last_history_id,
             started_at=started_at,
@@ -1095,6 +1234,8 @@ async def _execute_sync_run(
             msg_parts.append(f"{pending_parse} awaiting parser")
         if bills_created > 0:
             msg_parts.append(f"{bills_created} bills created")
+        if bills_upgraded > 0:
+            msg_parts.append(f"{bills_upgraded} bills upgraded")
         if summary.skipped > 0:
             msg_parts.append(f"{summary.skipped} skipped")
         if summary.failed > 0:
@@ -1140,6 +1281,7 @@ async def run_sync(
     query: str | None = None,
     force_full_backfill: bool = False,
     retry_failed: bool = True,
+    upgrade_incomplete: bool = False,
     background: bool = False,
     gmail_service: Resource | None = None,
 ) -> SyncTriggerResponse:
@@ -1174,6 +1316,7 @@ async def run_sync(
                     custom_query=query,
                     force_full_backfill=force_full_backfill,
                     retry_failed=retry_failed,
+                    upgrade_incomplete=upgrade_incomplete,
                 )
             except asyncio.CancelledError:
                 sync_state.status = SyncStatus.IDLE
@@ -1209,6 +1352,7 @@ async def run_sync(
         custom_query=query,
         force_full_backfill=force_full_backfill,
         retry_failed=retry_failed,
+        upgrade_incomplete=upgrade_incomplete,
     )
 
 
@@ -1319,6 +1463,7 @@ async def reparse_stored_emails(
     service: str | None = None,
     include_failed: bool = False,
     include_skipped: bool = False,
+    upgrade_incomplete: bool = False,
     limit: int = 200,
     settings: Settings | None = None,
 ) -> SyncReparseResponse:
@@ -1336,6 +1481,8 @@ async def reparse_stored_emails(
         statuses.append(ProcessedEmailStatus.FAILED.value)
     if include_skipped:
         statuses.append(ProcessedEmailStatus.SKIPPED.value)
+    if upgrade_incomplete:
+        statuses.append(ProcessedEmailStatus.PROCESSED.value)
 
     query: dict[str, Any] = {"status": {"$in": statuses}}
     if service is not None and service.strip():
@@ -1357,8 +1504,26 @@ async def reparse_stored_emails(
 
     for doc in candidates:
         service_slug = doc.service_detected
+        if not service_slug:
+            reclassified = classify_email(
+                doc.sender,
+                doc.subject,
+                active_only=True,
+                has_pdf=doc.has_pdf_attachment,
+            )
+            if reclassified is not None:
+                service_slug = reclassified.service
+                doc.service_detected = service_slug
         if not service_slug or get_parser(service_slug) is None:
             continue
+        if doc.status == ProcessedEmailStatus.PROCESSED:
+            linked_bill = None
+            if doc.bill_id:
+                bill_oid = parse_object_id(doc.bill_id)
+                if bill_oid is not None:
+                    linked_bill = await Bill.get(bill_oid)
+            if not _is_bill_upgrade_candidate(linked_bill, doc):
+                continue
         if not doc.raw_html and not doc.raw_text:
             continue
 
