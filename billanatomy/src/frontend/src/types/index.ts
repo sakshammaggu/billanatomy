@@ -156,6 +156,7 @@ export interface SyncTriggerRequest {
   query?: string;
   force_full_backfill?: boolean;
   retry_failed?: boolean;
+  upgrade_incomplete?: boolean;
   background?: boolean;
 }
 
@@ -167,6 +168,7 @@ export interface SyncRunSummary {
   skipped: number;
   pending_parse: number;
   bills_created: number;
+  bills_upgraded: number;
   already_synced_skipped: number;
   last_history_id?: string | null;
   started_at: string;

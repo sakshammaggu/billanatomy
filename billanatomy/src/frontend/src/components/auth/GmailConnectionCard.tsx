@@ -9,6 +9,7 @@ import {
   Loader2,
   Mail,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
@@ -105,7 +106,7 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
     ]);
   };
 
-  const handleSyncNow = async () => {
+  const handleTriggerSync = async (fullUpgrade = false) => {
     if (isSyncBusy) {
       return;
     }
@@ -113,7 +114,16 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
     setActionNotice("");
     setIsTriggeringSync(true);
     try {
-      const result = await triggerGmailSync({ background: true });
+      const result = await triggerGmailSync(
+        fullUpgrade
+          ? {
+              background: true,
+              force_full_backfill: true,
+              upgrade_incomplete: true,
+              retry_failed: true,
+            }
+          : { background: true }
+      );
       wasSyncingRef.current = true;
       setActionNotice(result.message);
       await mutateSyncStatus();
@@ -321,7 +331,7 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void handleSyncNow()}
+                  onClick={() => void handleTriggerSync(false)}
                   disabled={isSyncBusy}
                   className="gap-1.5"
                 >
@@ -332,6 +342,20 @@ export function GmailConnectionCard({ compact = false }: GmailConnectionCardProp
                   )}
                   <span>{isSyncBusy ? "Syncing…" : "Sync Now"}</span>
                 </Button>
+                {!compact && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleTriggerSync(true)}
+                    disabled={isSyncBusy}
+                    className="gap-1.5"
+                    title="Re-scan inbox history and upgrade totals-only or missing-item bills"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Full Re-sync</span>
+                  </Button>
+                )}
                 {compact && (
                   <Button asChild variant="outline" size="sm" className="gap-1.5">
                     <Link href="/settings">
