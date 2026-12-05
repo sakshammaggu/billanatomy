@@ -704,3 +704,99 @@ async def test_parse_split_two_page_blinkit_gst_pdf_with_total_rows() -> None:
     assert bill.charges.delivery_fee == 20.0
     assert bill.total_paid == 269.0
     assert bill.detail_level == DetailLevel.FULL
+
+
+async def test_parse_zomato_summary_wrapped_packaging_gold_waiver_and_invoice_summary_row(
+    pdf_db: InMemoryAsyncDatabase,
+) -> None:
+    """Real Zomato Order_ID receipts handle wrapped packaging charges, Gold waivers, and delivery subtotals."""
+    _ = pdf_db
+    summary_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Zomato Food Order: Summary and Receipt"),
+                    (40, 740, "Order ID: 8914588037"),
+                    (40, 725, "Order Time: 03 December 2026, 08:04 PM"),
+                    (40, 710, "Restaurant Name: Anand Sweets And Savouries"),
+                    (40, 685, "Item"),
+                    (250, 685, "Quantity"),
+                    (330, 685, "Unit Price"),
+                    (420, 685, "Total Price"),
+                    (40, 668, "Dal Makhani"),
+                    (260, 668, "1"),
+                    (335, 668, "₹330"),
+                    (425, 668, "₹330"),
+                    (40, 650, "Moong Burfi"),
+                    (260, 650, "1"),
+                    (335, 650, "₹220"),
+                    (425, 650, "₹220"),
+                    (320, 625, "Taxes"),
+                    (425, 625, "₹30.00"),
+                    (240, 608, "Restaurant Packaging Charges"),
+                    (425, 594, "₹15"),
+                    (210, 580, "This is decided and charged by the restaurant"),
+                    (250, 564, "Delivery charge subtotal"),
+                    (425, 564, "₹54"),
+                    (250, 548, "Donate ₹4 to Feeding India"),
+                    (425, 548, "₹4"),
+                    (300, 532, "Platform fee"),
+                    (425, 532, "₹14.99"),
+                    (245, 516, "Free Delivery with Gold"),
+                    (422, 516, "(₹54)"),
+                    (280, 500, "Coupon - (GET75)"),
+                    (422, 500, "(₹75)"),
+                    (330, 480, "Total"),
+                    (420, 480, "₹538.99"),
+                    (40, 460, "Paid via UPI"),
+                ]
+            )
+        ]
+    )
+    parsed_summary = await parse_pdf_bytes(summary_pdf, filename="Order_ID_8914588037.pdf")
+    bill = parsed_summary.bill
+    assert bill is not None
+    assert parsed_summary.detected_service == "zomato"
+    assert bill.merchant_name == "Anand Sweets And Savouries"
+    assert [i.name for i in bill.items] == ["Dal Makhani", "Moong Burfi"]
+    assert bill.charges.packaging_fee == 15.0
+    assert bill.charges.delivery_fee == 0.0
+    assert bill.charges.platform_fee == 14.99
+    assert bill.charges.taxes == 30.0
+    assert bill.charges.other_charges == 4.0
+    assert bill.discounts.coupon_code == "GET75"
+    assert bill.discounts.coupon_discount == 75.0
+    assert bill.total_paid == 538.99
+    assert bill.detail_level == DetailLevel.FULL
+    assert bill.metadata.get("item_total_reported") is None
+
+    # Order_Invoice tables containing "Item(s) Total" summary rows must never emit bogus items
+    invoice_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 755, "Tax Invoice"),
+                    (40, 735, "For ETERNAL LIMITED (FORMERLY KNOWN AS ZOMATO LIMITED)"),
+                    (40, 715, "Restaurant Name: Anand Sweets And Savouries"),
+                    (40, 695, "Order ID: 8914588037"),
+                    (40, 560, "Amount of INR 346.50 settled digitally against Order ID 8914588037."),
+                ],
+                tables=[
+                    PDFTableSpec(
+                        top_y=660,
+                        col_widths=[180, 90, 90],
+                        rows=[
+                            ["Particulars", "Net value", "Total"],
+                            ["1 x Dal Makhani", "330.00", "346.50"],
+                            ["Item(s) Total", "330.00", "346.50"],
+                            ["Total Value", "330.00", "346.50"],
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+    parsed_invoice = await parse_pdf_bytes(invoice_pdf, filename="Order_Invoice8914588037.pdf")
+    assert parsed_invoice.bill is not None
+    assert [i.name for i in parsed_invoice.bill.items] == ["Dal Makhani"]
+    assert parsed_invoice.bill.detail_level == DetailLevel.FULL

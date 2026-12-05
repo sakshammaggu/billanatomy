@@ -21,6 +21,7 @@ from app.main import create_app
 from app.models import (
     DOCUMENT_MODELS,
     Bill,
+    BillCharges,
     BillItem,
     DetailLevel,
     OAuthCredential,
@@ -1229,3 +1230,286 @@ async def test_sync_fetches_blinkit_invoice_link_redirects_and_upgrades(
     assert upgraded_bill.charges.handling_fee == 10.0
     assert upgraded_bill.charges.delivery_fee == 15.0
     assert upgraded_bill.metadata["invoice_source"] == "email_link"
+
+
+async def test_sync_prefers_itemized_zomato_over_fee_invoice_upgrades_and_drains_forwarded_blinkit(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync never picks 0-item Zomato fee PDF over itemized Order_ID PDF, upgrades incomplete bills, and drains forwarded Blinkit subjects."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    summary_pdf_1 = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Zomato Food Order: Summary and Receipt"),
+                    (40, 740, "Order ID: 8914588037"),
+                    (40, 725, "Restaurant Name: Anand Sweets And Savouries"),
+                    (40, 695, "Item"),
+                    (250, 695, "Quantity"),
+                    (330, 695, "Unit Price"),
+                    (420, 695, "Total Price"),
+                    (40, 678, "Dal Makhani"),
+                    (260, 678, "1"),
+                    (335, 678, "₹330"),
+                    (425, 678, "₹330"),
+                    (320, 650, "Taxes"),
+                    (425, 650, "₹16.50"),
+                    (240, 632, "Restaurant Packaging Charges"),
+                    (425, 618, "₹15"),
+                    (330, 595, "Total"),
+                    (420, 595, "₹361.50"),
+                ]
+            )
+        ]
+    )
+    summary_pdf_2 = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Zomato Food Order: Summary and Receipt"),
+                    (40, 740, "Order ID: 8919773448"),
+                    (40, 725, "Restaurant Name: SALT - Indian Restaurant"),
+                    (40, 695, "Item"),
+                    (250, 695, "Quantity"),
+                    (330, 695, "Unit Price"),
+                    (420, 695, "Total Price"),
+                    (40, 678, "Lachcha Paratha"),
+                    (260, 678, "1"),
+                    (335, 678, "₹95"),
+                    (425, 678, "₹95"),
+                    (40, 660, "Saag Paneer"),
+                    (260, 660, "1"),
+                    (335, 660, "₹420"),
+                    (425, 660, "₹420"),
+                    (320, 638, "Taxes"),
+                    (425, 638, "₹23.59"),
+                    (240, 622, "Restaurant Packaging Charges"),
+                    (425, 608, "₹28"),
+                    (250, 590, "Delivery charge subtotal"),
+                    (425, 590, "₹55"),
+                    (250, 574, "Donate ₹4 to Feeding India"),
+                    (425, 574, "₹4"),
+                    (300, 558, "Platform fee"),
+                    (425, 558, "₹14.99"),
+                    (245, 542, "Free Delivery with Gold"),
+                    (422, 542, "(₹55)"),
+                    (260, 526, "Coupon - (ENJOY125ON499)"),
+                    (422, 526, "(₹125)"),
+                    (330, 504, "Total"),
+                    (420, 504, "₹460.59"),
+                ]
+            )
+        ]
+    )
+    user_charge_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "ETERNAL LIMITED (FORMERLY KNOWN AS ZOMATO LIMITED)",
+            "Order id 8919773448",
+            "1 Platform fee 14.99 1.35 1.35 17.69",
+            "Total 17.69",
+        ]
+    )
+    forwarded_blinkit_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "Blink Commerce Private Limited",
+            "Dark Store: Indiranagar Hub",
+            "Order ID: 4208871439",
+            "1 x Farm Fresh Banana   ₹49.00",
+            "Handling Charge   ₹5.00",
+            "Grand Total   ₹54.00",
+        ]
+    )
+
+    # 1) Legacy PR 5 TOTALS_ONLY email-sourced Zomato bill with unread PDF attachment
+    legacy_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8914588037",
+        merchant_name="Anand Sweets And Savouries",
+        order_date=datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc),
+        total_paid=361.50,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+        source_email_id="msg-zom-legacy",
+        parser_version="1.0.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-zom-legacy",
+        sender="Zomato Order <noreply@zomato.com>",
+        subject="Your Zomato order from Anand Sweets And Savouries",
+        received_at=datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(legacy_bill.id),
+        has_pdf_attachment=True,
+    ).insert()
+
+    # 2) Zomato bill previously poisoned by 0-item User_Charge_Invoice (FULL, ₹17.69, 0 items)
+    poisoned_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8919773448",
+        merchant_name="Zomato Order",
+        order_date=datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc),
+        charges=BillCharges(platform_fee=17.69),
+        total_paid=17.69,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        source_email_id="msg-zom-salt",
+        source_file_path="User_Charge_Invoice8919773448.pdf",
+        parser_version="pdf:1.0.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-zom-salt",
+        sender="Zomato Order <noreply@zomato.com>",
+        subject="Your Zomato order from SALT - Indian Restaurant",
+        received_at=datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(poisoned_bill.id),
+        has_pdf_attachment=True,
+    ).insert()
+
+    # 3) Previously SKIPPED forwarded Blinkit email from user's own Gmail address
+    await ProcessedEmail(
+        gmail_message_id="msg-blk-fwd",
+        sender="Saksham <user@gmail.com>",
+        subject="Blinkit RetailForwardOrder_4208871439_merged.pdf",
+        received_at=datetime(2026, 12, 5, 18, 30, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected=None,
+    ).insert()
+
+    def _blinkit_s3_transport(request: httpx.Request) -> httpx.Response:
+        if "RetailForwardOrder_4208871439_merged.pdf" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/pdf"},
+                content=forwarded_blinkit_pdf,
+            )
+        return httpx.Response(404)
+
+    from app.services import blinkit_invoice as blinkit_invoice_mod
+
+    _orig_fetch = blinkit_invoice_mod.fetch_blinkit_invoice_pdf_from_email
+
+    async def _patched_fetch(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_blinkit_s3_transport)) as http:
+            return await _orig_fetch(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=http,
+                resolve_dns=False,
+            )
+
+    monkeypatch.setattr(sync_engine, "fetch_blinkit_invoice_pdf_from_email", _patched_fetch)
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9800",
+        initial_ids=["msg-zom-legacy", "msg-zom-salt", "msg-blk-fwd"],
+        messages={
+            "msg-zom-legacy": _make_message(
+                "msg-zom-legacy",
+                sender="Zomato Order <noreply@zomato.com>",
+                subject="Your Zomato order from Anand Sweets And Savouries",
+                html="<html><body>Anand Sweets Total ₹361.50</body></html>",
+                pdf_filename="Order_ID_8914588037.pdf",
+                pdf_attachment_id="att-leg-1",
+            ),
+            "msg-zom-salt": {
+                "id": "msg-zom-salt",
+                "threadId": "thr-salt",
+                "historyId": "9700",
+                "internalDate": str(int(datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc).timestamp() * 1000)),
+                "snippet": "Your Zomato order",
+                "payload": {
+                    "headers": [
+                        {"name": "From", "value": "Zomato Order <noreply@zomato.com>"},
+                        {"name": "Subject", "value": "Your Zomato order from SALT - Indian Restaurant"},
+                        {"name": "Date", "value": "Fri, 04 Dec 2026 16:00:00 +0000"},
+                    ],
+                    "parts": [
+                        {
+                            "mimeType": "text/html",
+                            "body": {
+                                "data": base64.urlsafe_b64encode(
+                                    b"<html><body>SALT Order</body></html>"
+                                ).decode("ascii")
+                            },
+                        },
+                        {
+                            "filename": "User_Charge_Invoice8919773448.pdf",
+                            "mimeType": "application/pdf",
+                            "body": {"attachmentId": "att-fee-only", "size": len(user_charge_pdf)},
+                        },
+                        {
+                            "filename": "Order_ID_8919773448.pdf",
+                            "mimeType": "application/pdf",
+                            "body": {"attachmentId": "att-salt-summary", "size": len(summary_pdf_2)},
+                        },
+                    ],
+                },
+            },
+            "msg-blk-fwd": _make_message(
+                "msg-blk-fwd",
+                sender="Saksham <user@gmail.com>",
+                subject="Blinkit RetailForwardOrder_4208871439_merged.pdf",
+                html=(
+                    '<html><body><a href="https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/'
+                    'invoicing-service/order-merged-invoices/2026-12-05/RetailForwardOrder_4208871439_merged.pdf">'
+                    "https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/...</a></body></html>"
+                ),
+            ),
+        },
+        attachments={
+            ("msg-zom-legacy", "att-leg-1"): summary_pdf_1,
+            ("msg-zom-salt", "att-fee-only"): user_charge_pdf,
+            ("msg-zom-salt", "att-salt-summary"): summary_pdf_2,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "upgrade_incomplete": True, "max_results": 50},
+    )
+    assert resp.status_code == 200
+    summary = resp.json()["summary"]
+    assert summary["processed"] == 3
+    assert summary["bills_upgraded"] == 2
+    assert summary["bills_created"] == 1
+
+    upgraded_legacy = await Bill.get(legacy_bill.id)
+    assert upgraded_legacy is not None
+    assert upgraded_legacy.detail_level == DetailLevel.FULL
+    assert [i.name for i in upgraded_legacy.items] == ["Dal Makhani"]
+    assert upgraded_legacy.charges.packaging_fee == 15.0
+
+    upgraded_salt = await Bill.get(poisoned_bill.id)
+    assert upgraded_salt is not None
+    assert upgraded_salt.merchant_name == "SALT - Indian Restaurant"
+    assert upgraded_salt.detail_level == DetailLevel.FULL
+    assert upgraded_salt.total_paid == 460.59
+    assert [i.name for i in upgraded_salt.items] == ["Lachcha Paratha", "Saag Paneer"]
+    assert upgraded_salt.charges.packaging_fee == 28.0
+    assert upgraded_salt.charges.delivery_fee == 0.0
+
+    blinkit_bill = await Bill.find_one({"source_service": "blinkit", "order_ref": "4208871439"})
+    assert blinkit_bill is not None
+    assert blinkit_bill.detail_level == DetailLevel.FULL
+    assert blinkit_bill.total_paid == 54.0
+    assert [i.name for i in blinkit_bill.items] == ["Farm Fresh Banana"]

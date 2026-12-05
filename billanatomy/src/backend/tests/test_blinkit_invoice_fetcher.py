@@ -258,3 +258,46 @@ async def test_fetch_pdf_retries_transient_errors_and_handles_limits(
                 settings=fetcher_settings,
                 http_client=client,
             )
+
+
+async def test_ssrf_nat64_unwrapping_and_expired_presigned_error(
+    fetcher_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RFC 6052 NAT64 public IPv4 is allowed while wrapped private IPs and ExpiredToken responses fail safely."""
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::305:9364", 443, 0, 0))],
+    )
+    validated = await validate_public_invoice_url(
+        "https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/invoice.pdf",
+        resolve_dns=True,
+    )
+    assert validated.startswith("https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/")
+
+    for private_nat64 in ("64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a14:1e28"):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *_args, ip=private_nat64, **_kwargs: [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (ip, 443, 0, 0))
+            ],
+        )
+        with pytest.raises(BlinkitInvoiceFetchError, match="non-public IP"):
+            await validate_public_invoice_url("https://rebind-nat64.blinkit.com/inv.pdf", resolve_dns=True)
+
+    expired_xml = b'<?xml version="1.0"?><Error><Code>ExpiredToken</Code><Message>Expired</Message></Error>'
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(400, headers={"Content-Type": "application/xml"}, content=expired_xml)
+        )
+    ) as client:
+        with pytest.raises(BlinkitInvoiceFetchError, match="pre-signed URL expired") as exc_info:
+            await fetch_pdf_from_url(
+                "https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/expired.pdf",
+                settings=fetcher_settings,
+                http_client=client,
+                resolve_dns=False,
+            )
+        assert exc_info.value.retryable is False
