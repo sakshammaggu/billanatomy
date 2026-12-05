@@ -103,6 +103,14 @@ async def test_status_reports_live_catalog_features_and_empty_db_counts(
     assert features_by_id["html_email_parsers"]["status"] == "live"
     assert features_by_id["pdf_parser"]["status"] == "live"
     assert "active" in features_by_id["pdf_parser"]["summary"].lower()
+    assert features_by_id["bills_crud_api"]["status"] == "live"
+    assert features_by_id["hidden_costs"]["status"] == "live"
+    assert features_by_id["user_reviews_ratings"]["status"] == "live"
+    assert features_by_id["filtering_search"]["status"] == "live"
+
+    verticals_by_id = {item["id"]: item for item in data["verticals"]}
+    assert verticals_by_id["food"]["operational_status"] == "operational"
+    assert verticals_by_id["food"]["api_ready"] is True
 
 
 async def test_status_reflects_live_bills_emails_merchants_and_gmail_connection(

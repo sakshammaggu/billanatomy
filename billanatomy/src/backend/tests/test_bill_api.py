@@ -1,0 +1,646 @@
+"""Comprehensive API integration tests for Bills CRUD, filtering, and analytics endpoints."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from beanie import init_beanie
+from bson import ObjectId
+
+from app.config import Settings
+from app.database import DatabaseManager
+from app.main import create_app
+from app.models import (
+    DOCUMENT_MODELS,
+    Bill,
+    BillCharges,
+    BillDiscounts,
+    BillItem,
+    DetailLevel,
+    Merchant,
+    SourceType,
+)
+from tests.fake_mongo import InMemoryAsyncDatabase
+
+
+@pytest.fixture
+def bill_api_settings() -> Settings:
+    """Return isolated Settings for Bills API tests."""
+    return Settings(
+        _env_file=None,
+        environment="development",
+    )
+
+
+@pytest.fixture
+async def initialized_bill_api_db() -> InMemoryAsyncDatabase:
+    """Initialize Beanie ODM with an isolated in-memory MongoDB instance."""
+    db = InMemoryAsyncDatabase()
+    await init_beanie(database=db, document_models=DOCUMENT_MODELS)  # type: ignore[arg-type]
+    return db
+
+
+@pytest.fixture
+async def bill_api_client(
+    bill_api_settings: Settings,
+    initialized_bill_api_db: InMemoryAsyncDatabase,
+) -> tuple[httpx.AsyncClient, DatabaseManager]:
+    """Yield an async httpx client bound to FastAPI with initialized fake MongoDB."""
+    manager = DatabaseManager()
+    manager._database = initialized_bill_api_db  # type: ignore[assignment]
+    manager._beanie_initialized = True
+    manager.connect = AsyncMock(return_value=initialized_bill_api_db)  # type: ignore[method-assign]
+    manager.disconnect = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    manager.ping = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+    app = create_app(bill_api_settings, manager=manager)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        yield client, manager
+
+
+async def _seed_rich_dataset() -> dict[str, Bill]:
+    """Seed representative Wave 1 bills across Food, Rides, Quick Commerce, and Events."""
+    await Merchant(
+        raw_name="Biryani Blues - CP",
+        canonical_name="Biryani Blues",
+        service="zomato",
+        vertical="food",
+    ).insert()
+    await Merchant(
+        raw_name="Biryani Blues - Indiranagar",
+        canonical_name="Biryani Blues",
+        service="zomato",
+        vertical="food",
+    ).insert()
+
+    # 1. Zomato Food #1 (Full, coupon, rated 5)
+    zom1 = Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="ZOM-101",
+        merchant_name="Biryani Blues - CP",
+        canonical_merchant="Biryani Blues",
+        order_date=datetime(2026, 11, 5, 19, 30, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Veg Dum Biryani", quantity=1, unit_price=300.0, line_total=300.0),
+            BillItem(name="Gulab Jamun", quantity=2, unit_price=50.0, line_total=100.0),
+        ],
+        charges=BillCharges(delivery_fee=40.0, platform_fee=10.0, packaging_fee=20.0, taxes=20.0),
+        discounts=BillDiscounts(coupon_code="BIRYANI50", coupon_discount=50.0),
+        total_paid=440.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        user_rating=5,
+        user_notes="Hot and fresh biryani",
+        user_tags=["dinner", "favorite"],
+        is_reviewed=True,
+    )
+    await zom1.insert()
+
+    # 2. Zomato Food #2 (Full, small fee-heavy order >25% fees, rated 2)
+    zom2 = Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="ZOM-102",
+        merchant_name="Biryani Blues - Indiranagar",
+        canonical_merchant="Biryani Blues",
+        order_date=datetime(2026, 11, 18, 22, 15, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Veg Dum Biryani", quantity=1, unit_price=140.0, line_total=140.0),
+        ],
+        charges=BillCharges(delivery_fee=50.0, platform_fee=10.0, surge_fee=20.0, taxes=10.0),
+        discounts=BillDiscounts(),
+        total_paid=230.0,  # hidden fees = 80 / 230 = 34.78%
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        user_rating=2,
+        user_notes="Delayed and expensive fees",
+        user_tags=["late-night", "waste"],
+        is_reviewed=True,
+    )
+    await zom2.insert()
+
+    # 3. Uber Ride #1 (Full, with distance, surge, route)
+    uber1 = Bill(
+        source_service="uber",
+        vertical="rides",
+        order_ref="UBR-201",
+        merchant_name="Uber Premier",
+        order_date=datetime(2026, 11, 10, 9, 0, tzinfo=timezone.utc),
+        items=[BillItem(name="Base Fare", quantity=1, unit_price=180.0, line_total=180.0)],
+        charges=BillCharges(surge_fee=60.0, platform_fee=10.0, taxes=10.0),
+        discounts=BillDiscounts(),
+        total_paid=260.0,  # hidden fees = 70 / 260 = 26.92%
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "vehicle_type": "Uber Premier",
+            "pickup": "Indiranagar",
+            "drop": "MG Road",
+            "distance_km": 10.0,
+            "duration_minutes": 28,
+        },
+        user_rating=4,
+        user_tags=["office"],
+        is_reviewed=True,
+    )
+    await uber1.insert()
+
+    # 4. Uber Ride #2 (Totals only, NO distance, same route)
+    uber2 = Bill(
+        source_service="uber",
+        vertical="rides",
+        order_ref="UBR-202",
+        merchant_name="Uber Auto",
+        order_date=datetime(2026, 12, 2, 18, 45, tzinfo=timezone.utc),
+        items=[],
+        charges=BillCharges(convenience_fee=10.0, taxes=5.0),
+        discounts=BillDiscounts(),
+        total_paid=140.0,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.MANUAL,
+        metadata={
+            "vehicle_type": "Uber Auto",
+            "pickup": "Indiranagar",
+            "drop": "MG Road",
+        },
+    )
+    await uber2.insert()
+
+    # 5. Blinkit Quick Commerce #1 (Full, small cart fee, low basket)
+    blk1 = Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-301",
+        merchant_name="Blinkit - Koramangala",
+        order_date=datetime(2026, 11, 12, 11, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Amul Gold Milk", quantity=2, unit_price=34.0, line_total=68.0),
+            BillItem(name="Brown Bread", quantity=1, unit_price=45.0, line_total=45.0),
+        ],
+        charges=BillCharges(delivery_fee=25.0, handling_fee=9.0, small_cart_fee=20.0),
+        discounts=BillDiscounts(),
+        total_paid=167.0,  # hidden fees = 54 / 167 = 32.34%
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        user_rating=3,
+        user_tags=["groceries"],
+        is_reviewed=False,
+    )
+    await blk1.insert()
+
+    # 6. Blinkit Quick Commerce #2 (Full, medium basket, repeat item)
+    blk2 = Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-302",
+        merchant_name="Blinkit - Koramangala",
+        order_date=datetime(2026, 11, 26, 16, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Amul Gold Milk", quantity=4, unit_price=34.0, line_total=136.0),
+            BillItem(name="Olive Oil 1L", quantity=1, unit_price=540.0, line_total=540.0),
+        ],
+        charges=BillCharges(handling_fee=12.0),
+        discounts=BillDiscounts(coupon_code="BLK30", coupon_discount=30.0),
+        total_paid=658.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+    )
+    await blk2.insert()
+
+    # 7. District Events #1 (Movies, needs check)
+    dst1 = Bill(
+        source_service="district",
+        vertical="events",
+        order_ref="DST-401",
+        merchant_name="Interstellar IMAX",
+        order_date=datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(
+                name="IMAX Ticket",
+                quantity=2,
+                unit_price=400.0,
+                line_total=800.0,
+                category="movies",
+            ),
+        ],
+        charges=BillCharges(convenience_fee=90.0, taxes=16.2),
+        discounts=BillDiscounts(),
+        total_paid=906.2,
+        detail_level=DetailLevel.PARSED_NEEDS_CHECK,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "event_type": "movies",
+            "venue": "PVR Phoenix IMAX",
+            "ticket_count": 2,
+        },
+        user_rating=5,
+        user_tags=["favorite", "weekend"],
+        is_reviewed=True,
+    )
+    await dst1.insert()
+
+    return {
+        "zom1": zom1,
+        "zom2": zom2,
+        "uber1": uber1,
+        "uber2": uber2,
+        "blk1": blk1,
+        "blk2": blk2,
+        "dst1": dst1,
+    }
+
+
+async def test_empty_database_and_error_responses(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Empty DB returns clean zeroed responses, 404s for missing resources, and 503 when DB is down."""
+    client, manager = bill_api_client
+
+    list_resp = await client.get("/api/bills")
+    assert list_resp.status_code == 200
+    assert list_resp.json() == {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "limit": 20,
+        "has_more": False,
+    }
+
+    overview = (await client.get("/api/bills/stats/overview")).json()
+    assert overview["total_spend"] == 0.0
+    assert overview["bill_count"] == 0
+    assert overview["detail_coverage"]["full_coverage_pct"] == 0.0
+
+    fees = (await client.get("/api/bills/stats/fees")).json()
+    assert fees["total_hidden_fees"] == 0.0
+    assert fees["biggest_offenders"] == []
+    assert fees["discount_reality"]["fees_exceeded_discounts"] is False
+
+    merchants = (await client.get("/api/bills/stats/merchants")).json()
+    assert merchants == {
+        "merchants": [],
+        "total_merchants": 0,
+        "total_spend": 0.0,
+        "total_orders": 0,
+    }
+
+    timeline = (await client.get("/api/bills/stats/timeline")).json()
+    assert timeline["points"] == []
+    assert timeline["total_bills"] == 0
+
+    ratings = (await client.get("/api/bills/stats/ratings")).json()
+    assert ratings["rated_count"] == 0
+    assert ratings["avg_rating"] is None
+    assert len(ratings["rating_distribution"]) == 5
+
+    food_empty = (await client.get("/api/bills/stats/food")).json()
+    assert food_empty["vertical"] == "food"
+    assert food_empty["bill_count"] == 0
+    assert food_empty["food_insights"]["coupon_usage_count"] == 0
+
+    assert (await client.get("/api/bills/stats/unknown_vertical")).status_code == 404
+    assert (await client.get(f"/api/bills/{ObjectId()}")).status_code == 404
+    assert (await client.get("/api/bills/not-a-valid-id")).status_code == 404
+    assert (await client.delete(f"/api/bills/{ObjectId()}")).status_code == 404
+
+    manager.ping = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    assert (await client.get("/api/bills")).status_code == 503
+    assert (await client.get("/api/bills/stats/overview")).status_code == 503
+
+
+async def test_bills_crud_lifecycle_nested_updates_and_validation(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """POST, GET, PATCH (including nested charges/items & null rules), and DELETE work end-to-end."""
+    client, _ = bill_api_client
+
+    await Merchant(
+        raw_name="Third Wave Coffee - HSR",
+        canonical_name="Third Wave Coffee",
+        service="zomato",
+        vertical="food",
+    ).insert()
+
+    create_payload = {
+        "source_service": "zomato",
+        "order_ref": "ZOM-CREATE-1",
+        "merchant_name": "Third Wave Coffee - HSR",
+        "order_date": "2026-11-25T10:30:00Z",
+        "items": [
+            {"name": "Iced Americano", "quantity": 1, "unit_price": 220.0, "line_total": 220.0}
+        ],
+        "charges": {"delivery_fee": 25.0, "platform_fee": 5.0, "taxes": 12.5},
+        "discounts": {"coupon_code": "COFFEE", "coupon_discount": 20.0},
+        "total_paid": 242.5,
+    }
+    created_resp = await client.post("/api/bills", json=create_payload)
+    assert created_resp.status_code == 201
+    created = created_resp.json()
+    bill_id = created["id"]
+    assert created["vertical"] == "food"
+    assert created["canonical_merchant"] == "Third Wave Coffee"
+    assert created["source_type"] == "manual"
+    assert created["detail_level"] == "full"
+    assert created["items_subtotal"] == 220.0
+    assert created["hidden_fees_total"] == 30.0
+
+    # Duplicate (source_service, order_ref) returns 409 Conflict
+    dup_resp = await client.post("/api/bills", json=create_payload)
+    assert dup_resp.status_code == 409
+
+    # GET single bill
+    get_resp = await client.get(f"/api/bills/{bill_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["order_ref"] == "ZOM-CREATE-1"
+
+    # PATCH nested charges/items & review fields (verifying model instances remain intact)
+    patch_resp = await client.patch(
+        f"/api/bills/{bill_id}",
+        json={
+            "charges": {"delivery_fee": 40.0, "platform_fee": 10.0, "taxes": 12.5},
+            "items": [
+                {"name": "Iced Americano", "quantity": 2, "unit_price": 220.0, "line_total": 440.0}
+            ],
+            "total_paid": 482.5,
+            "user_rating": 5,
+            "user_notes": "Smooth cold brew",
+            "user_tags": ["Coffee", "favorite"],
+            "is_reviewed": True,
+        },
+    )
+    assert patch_resp.status_code == 200
+    patched = patch_resp.json()
+    assert patched["items_subtotal"] == 440.0
+    assert patched["hidden_fees_total"] == 50.0
+    assert patched["user_rating"] == 5
+    assert patched["user_tags"] == ["coffee", "favorite"]
+    assert patched["is_reviewed"] is True
+
+    # Explicit null on nullable field clears it; explicit null on non-nullable fails 422
+    clear_note_resp = await client.patch(f"/api/bills/{bill_id}", json={"user_notes": None})
+    assert clear_note_resp.status_code == 200
+    assert clear_note_resp.json()["user_notes"] is None
+
+    bad_null_resp = await client.patch(f"/api/bills/{bill_id}", json={"charges": None})
+    assert bad_null_resp.status_code == 422
+
+    # Second bill to test order_ref collision on PATCH -> 409
+    second_resp = await client.post(
+        "/api/bills",
+        json={
+            "source_service": "zomato",
+            "order_ref": "ZOM-CREATE-2",
+            "merchant_name": "Subway",
+            "order_date": "2026-11-26T10:30:00Z",
+            "total_paid": 199.0,
+        },
+    )
+    assert second_resp.status_code == 201
+    second_id = second_resp.json()["id"]
+
+    conflict_patch = await client.patch(
+        f"/api/bills/{second_id}",
+        json={"order_ref": "ZOM-CREATE-1"},
+    )
+    assert conflict_patch.status_code == 409
+
+    # DELETE
+    del_resp = await client.delete(f"/api/bills/{bill_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+    assert (await client.get(f"/api/bills/{bill_id}")).status_code == 404
+
+
+async def test_list_bills_filters_sorting_dates_and_pagination(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """GET /api/bills supports multi-service, hyphenated vertical, inclusive date-only, text, and pagination."""
+    client, _ = bill_api_client
+    await _seed_rich_dataset()
+
+    # Pagination
+    p1 = (await client.get("/api/bills?page=1&limit=3&sort_by=order_date&sort_desc=true")).json()
+    assert p1["total"] == 7
+    assert len(p1["items"]) == 3
+    assert p1["has_more"] is True
+    assert [i["order_ref"] for i in p1["items"]] == ["UBR-202", "BLK-302", "DST-401"]
+
+    p3 = (await client.get("/api/bills?page=3&limit=3&sort_by=order_date&sort_desc=true")).json()
+    assert len(p3["items"]) == 1
+    assert p3["has_more"] is False
+
+    # Multi-service CSV & repeated params
+    multi_srv = (await client.get("/api/bills?service=zomato,district")).json()
+    assert multi_srv["total"] == 3
+    assert {i["source_service"] for i in multi_srv["items"]} == {"zomato", "district"}
+
+    repeated_srv = (await client.get("/api/bills?service=uber&service=blinkit")).json()
+    assert repeated_srv["total"] == 4
+
+    # Hyphenated vertical alias quick-commerce -> quick_commerce
+    qc = (await client.get("/api/bills?vertical=quick-commerce")).json()
+    assert qc["total"] == 2
+    assert {i["source_service"] for i in qc["items"]} == {"blinkit"}
+
+    # Inclusive calendar date-only boundary: 2026-11-18 includes 22:15Z ZOM-102
+    date_filtered = (
+        await client.get("/api/bills?date_from=2026-11-18&date_to=2026-11-18")
+    ).json()
+    assert date_filtered["total"] == 1
+    assert date_filtered["items"][0]["order_ref"] == "ZOM-102"
+
+    # Inverted date / amount bounds -> 422
+    assert (await client.get("/api/bills?date_from=2026-11-20&date_to=2026-11-10")).status_code == 422
+    assert (await client.get("/api/bills?min_amount=500&max_amount=100")).status_code == 422
+    assert (await client.get("/api/bills?date_from=not-a-date")).status_code == 422
+
+    # Combined filters: min_rating, tag, search, amount, sort_order=asc
+    search_items = (await client.get("/api/bills?search=Amul%20Gold&sort_by=total_paid&sort_order=asc")).json()
+    assert search_items["total"] == 2
+    assert [i["order_ref"] for i in search_items["items"]] == ["BLK-301", "BLK-302"]
+
+    rated = (await client.get("/api/bills?min_rating=5&tag=favorite")).json()
+    assert rated["total"] == 2
+    assert {i["order_ref"] for i in rated["items"]} == {"ZOM-101", "DST-401"}
+
+    reviewed_only = (await client.get("/api/bills?is_reviewed=true&source_type=pdf")).json()
+    assert reviewed_only["total"] == 1
+    assert reviewed_only["items"][0]["order_ref"] == "ZOM-102"
+
+
+async def test_overview_fees_merchants_timeline_and_ratings_stats(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Overview, fee analysis, merchants, timeline, and rating aggregations match exact seeded math."""
+    client, _ = bill_api_client
+    await _seed_rich_dataset()
+
+    # 1. Overview stats
+    ov = (await client.get("/api/bills/stats/overview")).json()
+    # 440 + 230 + 260 + 140 + 167 + 658 + 906.2 = 2801.2
+    assert ov["bill_count"] == 7
+    assert ov["total_spend"] == 2801.2
+    # Hidden fees: zom1(70) + zom2(80) + uber1(70) + uber2(10) + blk1(54) + blk2(12) + dst1(90) = 386.0
+    assert ov["total_hidden_fees"] == 386.0
+    # Taxes: 20 + 10 + 10 + 5 + 0 + 0 + 16.2 = 61.2
+    assert ov["total_taxes"] == 61.2
+    # Discounts: 50 + 30 = 80.0 -> net_fee_impact = 80 - 386 = -306.0
+    assert ov["total_discounts"] == 80.0
+    assert ov["net_fee_impact"] == -306.0
+    assert ov["avg_order_value"] == 400.17
+    assert ov["detail_coverage"] == {
+        "full_count": 5,
+        "totals_only_count": 1,
+        "needs_check_count": 1,
+        "total_count": 7,
+        "full_coverage_pct": 71.43,
+    }
+    assert round(sum(v["share_pct"] for v in ov["by_vertical"]), 1) == 100.0
+    assert ov["by_fee_type"][0]["fee_type"] == "delivery_fee"
+    assert ov["by_fee_type"][0]["amount"] == 115.0
+
+    # 2. Hidden Costs / Fees stats
+    fees = (await client.get("/api/bills/stats/fees")).json()
+    assert fees["total_hidden_fees"] == 386.0
+    assert fees["bills_with_fees_count"] == 7
+    assert fees["discount_reality"]["fees_exceeded_discounts"] is True
+    assert fees["discount_reality"]["net_impact"] == -306.0
+    # Offenders >= 25%: ZOM-102 (34.78%), BLK-301 (32.34%), UBR-201 (26.92%)
+    assert [o["order_ref"] if "order_ref" in o else o["merchant_name"] for o in fees["biggest_offenders"]] == [
+        "Biryani Blues - Indiranagar",
+        "Blinkit - Koramangala",
+        "Uber Premier",
+    ]
+    assert [round(o["fee_pct"], 2) for o in fees["biggest_offenders"]] == [34.78, 32.34, 26.92]
+    assert [t["period"] for t in fees["monthly_trend"]] == ["2026-11", "2026-12"]
+    assert fees["monthly_trend"][0]["bill_count"] == 6
+    assert fees["monthly_trend"][1]["bill_count"] == 1
+
+    # 3. Merchants stats (canonical Biryani Blues aggregates ZOM-101 + ZOM-102)
+    merchants = (await client.get("/api/bills/stats/merchants?sort_by=total_spend")).json()
+    by_name = {m["merchant"]: m for m in merchants["merchants"]}
+    assert "Biryani Blues" in by_name
+    bb = by_name["Biryani Blues"]
+    assert bb["order_count"] == 2
+    assert bb["total_spend"] == 670.0
+    assert bb["total_hidden_fees"] == 150.0
+    assert bb["avg_rating"] == 3.5
+    assert bb["rated_count"] == 2
+    assert bb["raw_names"] == ["Biryani Blues - CP", "Biryani Blues - Indiranagar"]
+
+    # 4. Timeline stats (monthly & IST timezone offset check)
+    tl_month = (await client.get("/api/bills/stats/timeline?granularity=month")).json()
+    assert [p["period"] for p in tl_month["points"]] == ["2026-11", "2026-12"]
+    assert tl_month["points"][0]["by_vertical"]["food"] == 670.0
+
+    # UBR-202 is 2026-12-02 18:45Z -> in IST (+330 mins), that is 2026-12-03 00:15!
+    tl_day_ist = (
+        await client.get("/api/bills/stats/timeline?granularity=day&tz_offset_minutes=330&service=uber")
+    ).json()
+    assert [p["period"] for p in tl_day_ist["points"]] == ["2026-11-10", "2026-12-03"]
+
+    tl_week = (await client.get("/api/bills/stats/timeline?granularity=week")).json()
+    assert len(tl_week["points"]) >= 4
+
+    # 5. Ratings stats
+    ratings = (await client.get("/api/bills/stats/ratings")).json()
+    assert ratings["total_bills"] == 7
+    assert ratings["reviewed_count"] == 4
+    assert ratings["rated_count"] == 5
+    # Ratings: 5, 2, 4, 3, 5 -> avg = 19/5 = 3.8
+    assert ratings["avg_rating"] == 3.8
+    dist = {r["rating"]: r["count"] for r in ratings["rating_distribution"]}
+    assert dist == {5: 2, 4: 1, 3: 1, 2: 1, 1: 0}
+    assert ratings["top_tags"][0]["tag"] == "favorite"
+    assert ratings["top_tags"][0]["count"] == 2
+    assert ratings["top_rated_merchants"][0]["merchant"] == "Interstellar IMAX"
+    assert ratings["lowest_rated_merchants"][0]["merchant"] == "Blinkit - Koramangala"
+    assert ratings["lowest_rated_merchants"][0]["avg_rating"] == 3.0
+
+
+async def test_vertical_stats_across_food_rides_quick_commerce_and_events(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Vertical stats compute Food, Rides, Quick Commerce, Events metrics and service subsection scoping."""
+    client, _ = bill_api_client
+    await _seed_rich_dataset()
+
+    # 1. Food vertical (plus ?service=zomato subsection scoping)
+    food = (await client.get("/api/bills/stats/food?service=zomato")).json()
+    assert food["vertical"] == "food"
+    assert food["service_scope"] == "zomato"
+    assert food["total_spend"] == 670.0
+    assert food["bill_count"] == 2
+    assert food["food_insights"]["coupon_usage_count"] == 1
+    assert food["food_insights"]["coupon_usage_pct"] == 50.0
+    assert food["food_insights"]["avg_delivery_fee"] == 45.0
+    assert food["food_insights"]["avg_fee_per_order"] == 75.0
+    assert food["food_insights"]["top_dishes"][0]["name"] == "Veg Dum Biryani"
+    assert food["food_insights"]["top_dishes"][0]["order_count"] == 2
+    assert food["cost_split"][0]["component"] == "base_items"
+    assert food["cost_split"][0]["amount"] == 540.0
+
+    # 2. Rides vertical (verifies cost/km excludes distance-less ride UBR-202!)
+    rides = (await client.get("/api/bills/stats/rides?service=uber")).json()
+    assert rides["total_spend"] == 400.0
+    ri = rides["rides_insights"]
+    assert ri["total_distance_km"] == 10.0
+    assert ri["rides_with_distance_count"] == 1
+    assert ri["total_duration_minutes"] == 28
+    # Only UBR-201 (260.0 / 10.0 km = 26.0/km), NOT 400/10
+    assert ri["avg_cost_per_km"] == 26.0
+    assert ri["total_surge_fee"] == 60.0
+    assert ri["surge_rides_count"] == 1
+    assert ri["surge_rides_pct"] == 50.0
+    assert ri["frequent_routes"][0]["route_label"] == "Indiranagar → MG Road"
+    assert ri["frequent_routes"][0]["ride_count"] == 2
+    assert ri["frequent_routes"][0]["avg_fare"] == 200.0
+    assert ri["frequent_routes"][0]["avg_distance_km"] == 10.0
+    assert len(ri["cost_per_km_by_hour"]) == 2
+
+    # 3. Quick Commerce vertical (both hyphenated URL & underscore slug)
+    qc = (await client.get("/api/bills/stats/quick-commerce?service=blinkit")).json()
+    assert qc["vertical"] == "quick_commerce"
+    qci = qc["quick_commerce_insights"]
+    assert qci["orders_per_week"] == 0.99  # 2 orders across 14d 5h (2.03 weeks)
+    assert qci["avg_basket_size"] == 412.5
+    qc_bounded = (
+        await client.get(
+            "/api/bills/stats/quick-commerce?service=blinkit"
+            "&date_from=2026-11-12&date_to=2026-11-26"
+        )
+    ).json()
+    assert qc_bounded["bill_count"] == 2
+    assert qc_bounded["quick_commerce_insights"]["orders_per_week"] == 0.93
+    assert qci["avg_items_per_order"] == 4.0  # (3 + 5) / 2
+    assert qci["small_cart_orders_count"] == 1
+    assert qci["small_cart_orders_pct"] == 50.0
+    assert qci["total_small_cart_fees"] == 20.0
+    assert qci["total_handling_fees"] == 21.0
+    assert qci["most_bought_items"][0]["name"] == "Amul Gold Milk"
+    assert qci["most_bought_items"][0]["total_quantity"] == 6
+    hist = {b["label"]: b["order_count"] for b in qci["basket_histogram"]}
+    assert hist == {
+        "₹0–₹199": 1,
+        "₹200–₹499": 0,
+        "₹500–₹999": 1,
+        "₹1,000–₹1,999": 0,
+        "₹2,000+": 0,
+    }
+
+    # 4. Events vertical
+    events = (await client.get("/api/bills/stats/events?service=district")).json()
+    ei = events["events_insights"]
+    assert ei["total_bookings"] == 1
+    assert ei["total_tickets"] == 2
+    assert ei["total_convenience_fees"] == 90.0
+    assert ei["avg_convenience_fee"] == 90.0
+    assert ei["spend_by_type"][0]["event_type"] == "movies"
+    assert ei["top_venues"][0]["venue"] == "PVR Phoenix IMAX"

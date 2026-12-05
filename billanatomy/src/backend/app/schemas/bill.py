@@ -15,11 +15,12 @@ from app.models.common import (
     normalize_currency,
     normalize_slug,
     normalize_tags,
+    normalize_vertical_slug,
     require_non_blank,
     round_currency,
     strip_optional_str,
 )
-from app.models.enums import DetailLevel, Vertical
+from app.models.enums import DetailLevel, SourceType, Vertical
 
 
 class BillCreate(BillFields):
@@ -72,7 +73,7 @@ class BillUpdate(BaseModel):
     @classmethod
     def validate_vertical(cls, value: str | None) -> str | None:
         """Normalize vertical slug when provided."""
-        return normalize_slug(value) if value is not None else None
+        return normalize_vertical_slug(value) if value is not None else None
 
     @field_validator("merchant_name")
     @classmethod
@@ -116,6 +117,28 @@ class BillUpdate(BaseModel):
         """Deduplicate and lowercase tags when provided."""
         return normalize_tags(value) if value is not None else None
 
+    @model_validator(mode="after")
+    def reject_explicit_null_for_required_fields(self) -> BillUpdate:
+        """Reject explicit null values for non-nullable Bill fields."""
+        non_nullable = (
+            "vertical",
+            "merchant_name",
+            "order_date",
+            "items",
+            "charges",
+            "discounts",
+            "total_paid",
+            "currency",
+            "detail_level",
+            "metadata",
+            "user_tags",
+            "is_reviewed",
+        )
+        for field_name in non_nullable:
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
 
 class BillFilters(BaseModel):
     """Query criteria for listing and filtering bills."""
@@ -123,7 +146,9 @@ class BillFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     service: str | None = None
+    services: list[str] | None = None
     vertical: str | None = None
+    verticals: list[str] | None = None
     date_from: datetime | None = None
     date_to: datetime | None = None
     merchant: str | None = None
@@ -132,14 +157,69 @@ class BillFilters(BaseModel):
     detail_level: DetailLevel | None = None
     is_reviewed: bool | None = None
     tag: str | None = None
+    tags: list[str] | None = None
+    min_rating: int | None = Field(default=None, ge=1, le=5)
+    source_type: SourceType | None = None
     search: str | None = None
 
-    @field_validator("service", "vertical")
+    @field_validator("service")
     @classmethod
-    def normalize_filter_slugs(cls, value: str | None) -> str | None:
-        """Normalize filter slugs when supplied."""
+    def normalize_service_slug(cls, value: str | None) -> str | None:
+        """Normalize service slug when supplied."""
         cleaned = strip_optional_str(value)
         return normalize_slug(cleaned) if cleaned is not None else None
+
+    @field_validator("vertical")
+    @classmethod
+    def normalize_vertical_filter(cls, value: str | None) -> str | None:
+        """Normalize vertical slug when supplied."""
+        cleaned = strip_optional_str(value)
+        return normalize_vertical_slug(cleaned) if cleaned is not None else None
+
+    @field_validator("services")
+    @classmethod
+    def normalize_service_list(cls, value: list[str] | None) -> list[str] | None:
+        """Normalize and deduplicate service list filter."""
+        if value is None:
+            return None
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in value:
+            cleaned = strip_optional_str(item)
+            if cleaned is None:
+                continue
+            slug = normalize_slug(cleaned)
+            if slug not in seen:
+                seen.add(slug)
+                result.append(slug)
+        return result or None
+
+    @field_validator("verticals")
+    @classmethod
+    def normalize_vertical_list(cls, value: list[str] | None) -> list[str] | None:
+        """Normalize and deduplicate vertical list filter."""
+        if value is None:
+            return None
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in value:
+            cleaned = strip_optional_str(item)
+            if cleaned is None:
+                continue
+            slug = normalize_vertical_slug(cleaned)
+            if slug not in seen:
+                seen.add(slug)
+                result.append(slug)
+        return result or None
+
+    @field_validator("tags")
+    @classmethod
+    def normalize_tag_list(cls, value: list[str] | None) -> list[str] | None:
+        """Normalize and deduplicate tag list filter."""
+        if value is None:
+            return None
+        normalized = normalize_tags(value)
+        return normalized or None
 
     @field_validator("merchant", "tag", "search", mode="before")
     @classmethod
@@ -243,6 +323,14 @@ class BillListResponse(BaseModel):
     page: int = Field(..., ge=1)
     limit: int = Field(..., ge=1)
     has_more: bool
+
+
+class BillDeleteResponse(BaseModel):
+    """Confirmation payload returned after deleting a Bill document."""
+
+    deleted: bool
+    id: ObjectIdStr
+    message: str
 
 
 class PDFUploadResponse(BaseModel):

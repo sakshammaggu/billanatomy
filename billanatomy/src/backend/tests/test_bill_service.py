@@ -242,6 +242,31 @@ async def test_list_bills_filtering_sorting_and_pagination(
     assert price_total == 2
     assert [b.total_paid for b in price_filtered] == [185.0, 310.0]
 
+    multi_filtered, multi_total = await list_bills(
+        BillFilters(services=["zomato", "blinkit"], min_rating=None, detail_level=DetailLevel.FULL)
+    )
+    assert multi_total == 2
+    assert {b.source_service for b in multi_filtered} == {"zomato", "blinkit"}
+
+    # Updating nested BillCharges preserves Pydantic model properties and canonical merchant
+    await upsert_merchant(
+        MerchantCreate(
+            raw_name="Blinkit Express Store",
+            canonical_name="Blinkit Express",
+            service="blinkit",
+        )
+    )
+    updated_blinkit = await update_bill(
+        str(multi_filtered[0].id) if multi_filtered[0].source_service == "blinkit" else str(multi_filtered[1].id),
+        BillUpdate(
+            merchant_name="Blinkit Express Store",
+            charges=BillCharges(delivery_fee=25.0, handling_fee=9.0),
+        ),
+    )
+    assert updated_blinkit is not None
+    assert updated_blinkit.canonical_merchant == "Blinkit Express"
+    assert updated_blinkit.hidden_fees_total == 34.0
+
 
 async def test_sync_state_and_processed_email_persistence(
     initialized_fake_db: InMemoryAsyncDatabase,

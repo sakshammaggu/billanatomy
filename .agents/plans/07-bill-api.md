@@ -34,8 +34,8 @@ By fee type, by service, coupons vs fees net impact
 ---
 
 ## Acceptance Criteria
-- [ ] All CRUD endpoints work
-- [ ] Filtering by all parameters
-- [ ] Pagination correct
-- [ ] Aggregation queries accurate
-- [ ] MongoDB pipelines indexed
+- [x] All CRUD endpoints work
+- [x] Filtering by all parameters
+- [x] Pagination correct
+- [x] Aggregation queries accurate
+- [x] MongoDB pipelines indexed

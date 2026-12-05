@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **PR 7 — Bills CRUD & Aggregations REST API**
+  - Mounted complete Bills CRUD endpoints in `app/api/bills.py`: `GET /api/bills` (multi-service/multi-vertical/multi-tag filtering, inclusive `YYYY-MM-DD` date bounds, amount range, detail/review/rating/source filters, full-text substring search, deterministic sorting, and pagination), `POST /api/bills` (manual bill creation with `source_type="manual"` / `detail_level="full"` defaults, vertical inference, merchant canonicalization, and `409 Conflict` duplicate guard), `GET /api/bills/{bill_id}`, `PATCH /api/bills/{bill_id}`, and `DELETE /api/bills/{bill_id}` (`BillDeleteResponse`).
+  - Fixed `update_bill` (`app/services/bill_service.py`) to preserve nested `BillCharges`/`BillDiscounts`/`BillItem` Pydantic model instances across partial updates, refresh `canonical_merchant` when `merchant_name` changes, and reject explicit `null` for non-nullable `BillUpdate` fields (`app/schemas/bill.py`).
+  - Added `app/services/bill_stats.py` and typed aggregation schemas (`app/schemas/aggregation.py`) powering `GET /api/bills/stats/overview`, `GET /api/bills/stats/fees` (by fee type, by service, discount reality check, >25% fee offenders, monthly trend), `GET /api/bills/stats/merchants`, `GET /api/bills/stats/timeline` (day/ISO-week/month with timezone offset), `GET /api/bills/stats/ratings`, and `GET /api/bills/stats/{vertical}` (Food, Rides, Quick Commerce, Events domain metrics + `service` subsection scoping + hyphenated `quick-commerce` support).
+  - Added `idx_user_tags_order_date`, `idx_user_rating_desc`, `idx_created_at_desc`, and `idx_source_type_order_date` MongoDB indexes on `Bill` (`app/models/bill.py`) and `normalize_vertical_slug` / `parse_filter_datetime` helpers (`app/models/common.py`).
+  - `/api/status` now dynamically transitions `Bills CRUD & Aggregations API`, `Hidden Costs & Fee Analysis`, `User Reviews & Ratings`, `Global Filtering & Search`, and active Wave 1 verticals (`Food`, `Rides`, `Quick Commerce`, `Events`) to `live`/`operational`.
+  - Added comprehensive API integration and unit tests (`tests/test_bill_api.py`, updated `tests/test_bill_service.py`, `tests/test_schemas.py`, `tests/test_status.py` — `85 passed`).
+
 - **PR 6 — PDF Invoice Parser & Upload Endpoint**
   - Implemented `app/parsers/pdf_parser.py` using `pdfplumber` (text, layout-spaced text, and bordered multi-column tables across all pages) with `PyPDF2` fallback, encrypted/corrupt/blank PDF domain exceptions (`InvalidPDFError`, `PDFEncryptedError`, `PDFNoTextError`, `PDFNoBillDataError`), non-blocking `asyncio.to_thread` execution, and filename traversal sanitization.
   - Added Wave 1 PDF service identification (`identify_service_from_pdf`) disambiguating `"District by Zomato"` / `"Zomato Entertainment"` (`district`) and `"Blinkit"` / `"Blink Commerce"` (`blinkit`) from `zomato` and `uber`, plus generic `other` fallback.

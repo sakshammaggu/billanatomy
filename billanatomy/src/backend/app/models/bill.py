@@ -14,6 +14,7 @@ from app.models.common import (
     normalize_currency,
     normalize_slug,
     normalize_tags,
+    normalize_vertical_slug,
     require_non_blank,
     round_currency,
     strip_optional_str,
@@ -179,11 +180,17 @@ class BillFields(BaseModel):
 
     parser_version: str | None = Field(default=None, max_length=64)
 
-    @field_validator("source_service", "vertical")
+    @field_validator("source_service")
     @classmethod
-    def validate_slugs(cls, value: str) -> str:
-        """Normalize service and vertical slugs."""
+    def validate_service_slug(cls, value: str) -> str:
+        """Normalize service slug."""
         return normalize_slug(value)
+
+    @field_validator("vertical")
+    @classmethod
+    def validate_vertical_slug(cls, value: str) -> str:
+        """Normalize vertical slug including hyphenated aliases."""
+        return normalize_vertical_slug(value)
 
     @field_validator("merchant_name")
     @classmethod
@@ -293,6 +300,16 @@ class Bill(Document, BillFields):
                 name="idx_detail_review_status",
             ),
             IndexModel([("total_paid", DESCENDING)], name="idx_total_paid_desc"),
+            IndexModel(
+                [("user_tags", ASCENDING), ("order_date", DESCENDING)],
+                name="idx_user_tags_order_date",
+            ),
+            IndexModel([("user_rating", DESCENDING)], name="idx_user_rating_desc"),
+            IndexModel([("created_at", DESCENDING)], name="idx_created_at_desc"),
+            IndexModel(
+                [("source_type", ASCENDING), ("order_date", DESCENDING)],
+                name="idx_source_type_order_date",
+            ),
             IndexModel(
                 [("source_email_id", ASCENDING)],
                 name="uniq_source_email_id",

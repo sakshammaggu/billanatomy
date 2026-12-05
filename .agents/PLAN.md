@@ -168,7 +168,7 @@ Each PR maps to one plan file. PRs are ordered by dependency — each builds on 
 | **PR 4** | `feat/email-sync-engine` | [04-email-sync-engine.md](plans/04-email-sync-engine.md) | Gmail sync engine: fetch emails for active Wave 1 senders, store raw, track historyId ✅ | PR 3 |
 | **PR 5** | `feat/email-parsers` | [05-email-parsers.md](plans/05-email-parsers.md) | HTML email parser framework + Wave 1 parsers: Zomato, Uber, Blinkit, District ✅ | PR 4 |
 | **PR 6** | `feat/pdf-parser` | [06-pdf-parser.md](plans/06-pdf-parser.md) | PDF attachment extraction + parsing for Wave 1 invoice PDFs & upload endpoint ✅ | PR 5 |
-| **PR 7** | `feat/bill-api` | [07-bill-api.md](plans/07-bill-api.md) | Bills CRUD API: list, filter (incl. service subsections), aggregate, detail, manual edit endpoints | PR 6 |
+| **PR 7** | `feat/bill-api` | [07-bill-api.md](plans/07-bill-api.md) | Bills CRUD API: list, filter (incl. service subsections), aggregate, detail, manual edit endpoints ✅ | PR 6 |
 | **PR 8** | `feat/frontend-foundation` | [08-frontend-foundation.md](plans/08-frontend-foundation.md) | App shell upgrades: collapsible vertical subsections in Sidebar, ServiceSubsectionBar, KPI/Bill cards, OrderDetailDrawer | PR 7 |
 | **PR 9** | `feat/dashboard-overview` | [09-dashboard-overview.md](plans/09-dashboard-overview.md) | Overview dashboard: KPI cards, spend-by-vertical chart, recent orders, detail coverage | PR 8 |
 | **PR 10** | `feat/food-vertical` | [10-food-vertical.md](plans/10-food-vertical.md) | Food page + subsections: `/food` & `/food/zomato` active, Swiggy disabled with `Soon` tag | PR 9 |

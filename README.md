@@ -48,6 +48,10 @@ curl http://localhost:8000/api/sync/status
 curl -X POST http://localhost:8000/api/sync/reparse -H "Content-Type: application/json" -d "{}"
 # Upload and parse a PDF invoice (append ?save=false for preview without saving)
 curl -X POST http://localhost:8000/api/bills/upload-pdf -F "file=@invoice.pdf"
+# Query bills, overview KPIs, and hidden fee analytics
+curl "http://localhost:8000/api/bills?limit=10&sort_by=order_date"
+curl http://localhost:8000/api/bills/stats/overview
+curl http://localhost:8000/api/bills/stats/fees
 ```
 
 Run backend tests:
