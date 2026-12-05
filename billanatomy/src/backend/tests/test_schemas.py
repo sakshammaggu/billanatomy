@@ -83,6 +83,13 @@ def test_bill_update_and_filter_validation() -> None:
     with pytest.raises(ValidationError, match="min_amount"):
         BillFilters(min_amount=500.0, max_amount=100.0)
 
+    qc_filter = BillFilters(vertical="quick-commerce", services=["Zomato", "zomato", "Blinkit"])
+    assert qc_filter.vertical == "quick_commerce"
+    assert qc_filter.services == ["zomato", "blinkit"]
+
+    with pytest.raises(ValidationError, match="charges cannot be null"):
+        BillUpdate(charges=None)
+
 
 async def test_document_schemas_roundtrip_serialization() -> None:
     """Response schemas serialize Beanie Document instances including ObjectId strings."""
