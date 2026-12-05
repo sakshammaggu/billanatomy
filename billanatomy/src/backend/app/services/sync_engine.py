@@ -16,11 +16,12 @@ from pymongo.errors import DuplicateKeyError
 from app.config import Settings, get_settings
 from app.models.bill import Bill
 from app.models.common import ensure_utc, utc_now
-from app.models.enums import DetailLevel, ProcessedEmailStatus, SyncStatus
+from app.models.enums import DetailLevel, ProcessedEmailStatus, ServiceName, SyncStatus
 from app.models.oauth import OAuthCredential
 from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
 from app.models.sync_state import SyncState
-from app.parsers.base import is_non_receipt_subject
+from app.parsers.base import extract_order_ref, is_non_receipt_subject
+from app.parsers.blinkit import _BLINKIT_ORDER_REF_PATTERNS, extract_blinkit_invoice_links
 from app.parsers.pdf_parser import PDFParserError, parse_pdf_bytes
 from app.parsers.registry import (
     SenderClassification,
@@ -42,6 +43,7 @@ from app.services.bill_service import (
     parse_object_id,
     persist_parsed_bill,
 )
+from app.services.blinkit_invoice import fetch_blinkit_invoice_pdf_from_email
 from app.services.gmail import (
     GMAIL_SYNC_SOURCE,
     GOOGLE_GMAIL_PROVIDER,
@@ -82,6 +84,19 @@ class SyncAlreadyRunningError(SyncEngineError):
 
 class SyncNotConfiguredError(SyncEngineError):
     """Raised when Gmail is disconnected or requires reconnection before syncing."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ParseEmailBillResult:
+    """Outcome of parsing an email (HTML, attached PDF, or linked invoice PDF) into a Bill."""
+
+    status: ProcessedEmailStatus
+    bill_id: str | None = None
+    error: str | None = None
+    bill_created: bool = False
+    bill_upgraded: bool = False
+    invoice_link_url: str | None = None
+    fetched_pdf_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +230,8 @@ async def _upsert_processed_email(
     bill_id: str | None = None,
     has_pdf_attachment: bool = False,
     attachments: list[EmailAttachmentMeta] | None = None,
+    invoice_link_url: str | None = None,
+    fetched_pdf_sha256: str | None = None,
     error: str | None = None,
     raw_snippet: str | None = None,
     raw_html: str | None = None,
@@ -241,6 +258,10 @@ async def _upsert_processed_email(
         target.bill_id = bill_id
         target.has_pdf_attachment = has_pdf_attachment
         target.attachments = cleaned_attachments
+        if invoice_link_url is not None:
+            target.invoice_link_url = invoice_link_url[:2048]
+        if fetched_pdf_sha256 is not None:
+            target.fetched_pdf_sha256 = fetched_pdf_sha256[:64]
         target.error = cleaned_error
         target.raw_snippet = cleaned_snippet
         target.raw_html = cleaned_html
@@ -260,6 +281,8 @@ async def _upsert_processed_email(
         bill_id=bill_id,
         has_pdf_attachment=has_pdf_attachment,
         attachments=cleaned_attachments,
+        invoice_link_url=invoice_link_url[:2048] if invoice_link_url else None,
+        fetched_pdf_sha256=fetched_pdf_sha256[:64] if fetched_pdf_sha256 else None,
         error=cleaned_error,
         raw_snippet=cleaned_snippet,
         raw_html=cleaned_html,
@@ -279,6 +302,10 @@ async def _upsert_processed_email(
         concurrent.bill_id = bill_id
         concurrent.has_pdf_attachment = has_pdf_attachment
         concurrent.attachments = cleaned_attachments
+        if invoice_link_url is not None:
+            concurrent.invoice_link_url = invoice_link_url[:2048]
+        if fetched_pdf_sha256 is not None:
+            concurrent.fetched_pdf_sha256 = fetched_pdf_sha256[:64]
         concurrent.error = cleaned_error
         concurrent.raw_snippet = cleaned_snippet
         concurrent.raw_html = cleaned_html
@@ -371,6 +398,67 @@ def _select_preferred_bill(
     return html_bill
 
 
+async def _try_parse_blinkit_linked_pdf(
+    *,
+    subject: str,
+    received_at: datetime,
+    html_content: str | None,
+    text_content: str | None,
+    gmail_message_id: str,
+    settings: Settings | None,
+) -> tuple[Bill | None, str | None, str | None, str | None]:
+    """Resolve Blinkit invoice links in an email, download the PDF, and parse a Bill."""
+    fetched_pdf, fetch_err, _ = await fetch_blinkit_invoice_pdf_from_email(
+        html_content,
+        text_content,
+        settings=settings,
+    )
+    if fetched_pdf is None:
+        return None, fetch_err, None, None
+
+    try:
+        parsed_result = await parse_pdf_bytes(
+            fetched_pdf.pdf_bytes,
+            filename=fetched_pdf.filename,
+            received_at=received_at,
+            service_hint=ServiceName.BLINKIT.value,
+            force_service=True,
+            source_email_id=gmail_message_id,
+            raise_on_empty_bill=False,
+        )
+    except PDFParserError as exc:
+        logger.warning(
+            "Linked Blinkit PDF parse failed for email %s (%s): %s",
+            gmail_message_id,
+            fetched_pdf.final_url,
+            exc,
+        )
+        return None, f"Linked Blinkit PDF '{fetched_pdf.filename}': {exc}", fetched_pdf.source_url, fetched_pdf.sha256
+
+    linked_bill = parsed_result.bill
+    if linked_bill is None:
+        return (
+            None,
+            f"Linked Blinkit PDF '{fetched_pdf.filename}' did not contain recognizable bill data.",
+            fetched_pdf.source_url,
+            fetched_pdf.sha256,
+        )
+
+    if not linked_bill.order_ref:
+        fallback_ref = extract_order_ref(
+            "\n".join(part for part in (text_content, html_content) if part),
+            _BLINKIT_ORDER_REF_PATTERNS,
+        ) or extract_order_ref(subject, _BLINKIT_ORDER_REF_PATTERNS)
+        if fallback_ref:
+            linked_bill.order_ref = fallback_ref[:128]
+
+    linked_bill.metadata["invoice_source"] = "email_link"
+    linked_bill.metadata["invoice_link_url"] = fetched_pdf.source_url
+    linked_bill.metadata["invoice_final_url"] = fetched_pdf.final_url
+    linked_bill.metadata["invoice_redirects_followed"] = fetched_pdf.redirects_followed
+    return linked_bill, None, fetched_pdf.source_url, fetched_pdf.sha256
+
+
 async def _try_parse_email_to_bill(
     *,
     service_slug: str,
@@ -381,11 +469,9 @@ async def _try_parse_email_to_bill(
     text_content: str | None,
     gmail_message_id: str,
     attachments: list[ExtractedAttachment] | None = None,
-) -> tuple[ProcessedEmailStatus, str | None, str | None, bool, bool]:
-    """Parse PDF attachments (preferred) and/or email body into a structured Bill.
-
-    Returns (status, bill_id, error_or_reason, bill_created, bill_upgraded).
-    """
+    settings: Settings | None = None,
+) -> _ParseEmailBillResult:
+    """Parse PDF attachments, Blinkit invoice links, and/or email body into a structured Bill."""
     if is_non_receipt_subject(subject):
         logger.info(
             "Skipped non-receipt email %s for service '%s' (subject=%r)",
@@ -393,12 +479,9 @@ async def _try_parse_email_to_bill(
             service_slug,
             subject[:120],
         )
-        return (
-            ProcessedEmailStatus.SKIPPED,
-            None,
-            f"Message did not match parser receipt rules for '{service_slug}'.",
-            False,
-            False,
+        return _ParseEmailBillResult(
+            status=ProcessedEmailStatus.SKIPPED,
+            error=f"Message did not match parser receipt rules for '{service_slug}'.",
         )
 
     parser = get_parser(service_slug)
@@ -407,7 +490,7 @@ async def _try_parse_email_to_bill(
     html_allowed = bool(parser is not None and await parser.can_parse(sender, subject))
 
     if parser is None and not has_pdf_bytes:
-        return ProcessedEmailStatus.PENDING, None, None, False, False
+        return _ParseEmailBillResult(status=ProcessedEmailStatus.PENDING)
 
     if not html_allowed and not has_pdf_bytes:
         logger.info(
@@ -416,12 +499,9 @@ async def _try_parse_email_to_bill(
             service_slug,
             subject[:120],
         )
-        return (
-            ProcessedEmailStatus.SKIPPED,
-            None,
-            f"Message did not match parser receipt rules for '{service_slug}'.",
-            False,
-            False,
+        return _ParseEmailBillResult(
+            status=ProcessedEmailStatus.SKIPPED,
+            error=f"Message did not match parser receipt rules for '{service_slug}'.",
         )
 
     pdf_bill: Bill | None = None
@@ -434,41 +514,74 @@ async def _try_parse_email_to_bill(
             gmail_message_id=gmail_message_id,
         )
 
+    invoice_link_url: str | None = None
+    fetched_pdf_sha256: str | None = None
+    link_error: str | None = None
+    if (
+        service_slug == ServiceName.BLINKIT.value
+        and html_allowed
+        and (settings is None or settings.blinkit_fetch_invoice_links)
+        and _is_pdf_parser_available()
+        and bool(html_content or text_content)
+        and (pdf_bill is None or pdf_bill.detail_level != DetailLevel.FULL)
+    ):
+        linked_bill, link_error, invoice_link_url, fetched_pdf_sha256 = (
+            await _try_parse_blinkit_linked_pdf(
+                subject=subject,
+                received_at=received_at,
+                html_content=html_content,
+                text_content=text_content,
+                gmail_message_id=gmail_message_id,
+                settings=settings,
+            )
+        )
+        if linked_bill is not None:
+            pdf_bill = _select_preferred_bill(pdf_bill=linked_bill, html_bill=pdf_bill)
+
     html_bill: Bill | None = None
     body_to_parse = html_content or text_content
     if html_allowed and parser is not None and body_to_parse:
         html_bill = await parser.parse(body_to_parse, subject, received_at)
 
     if not body_to_parse and pdf_bill is None:
-        detail = pdf_error or "Email had neither HTML, plain-text body, nor parseable PDF attachment."
+        detail = pdf_error or link_error or "Email had neither HTML, plain-text body, nor parseable PDF attachment."
         logger.warning(
             "Failed parsing email %s for service '%s': %s",
             gmail_message_id,
             service_slug,
             detail,
         )
-        return (
-            ProcessedEmailStatus.FAILED,
-            None,
-            detail,
-            False,
-            False,
+        return _ParseEmailBillResult(
+            status=ProcessedEmailStatus.FAILED,
+            error=detail,
+            invoice_link_url=invoice_link_url,
+            fetched_pdf_sha256=fetched_pdf_sha256,
         )
 
     parsed_bill = _select_preferred_bill(pdf_bill=pdf_bill, html_bill=html_bill)
     if parsed_bill is None:
+        if link_error is not None:
+            logger.warning(
+                "Blinkit invoice link fetch/parse failed for email %s: %s",
+                gmail_message_id,
+                link_error,
+            )
+            return _ParseEmailBillResult(
+                status=ProcessedEmailStatus.FAILED,
+                error=link_error,
+                invoice_link_url=invoice_link_url,
+                fetched_pdf_sha256=fetched_pdf_sha256,
+            )
+
         logger.info(
             "No bill data extracted from email %s by '%s' parser (subject=%r)",
             gmail_message_id,
             service_slug,
             subject[:120],
         )
-        return (
-            ProcessedEmailStatus.SKIPPED,
-            None,
-            pdf_error or f"No bill data extracted by '{service_slug}' parser.",
-            False,
-            False,
+        return _ParseEmailBillResult(
+            status=ProcessedEmailStatus.SKIPPED,
+            error=pdf_error or f"No bill data extracted by '{service_slug}' parser.",
         )
 
     if parsed_bill.detail_level == DetailLevel.PARSED_NEEDS_CHECK:
@@ -487,7 +600,14 @@ async def _try_parse_email_to_bill(
         parsed_bill,
         gmail_message_id=gmail_message_id,
     )
-    return ProcessedEmailStatus.PROCESSED, str(saved_bill.id), None, created, upgraded
+    return _ParseEmailBillResult(
+        status=ProcessedEmailStatus.PROCESSED,
+        bill_id=str(saved_bill.id),
+        bill_created=created,
+        bill_upgraded=upgraded,
+        invoice_link_url=invoice_link_url,
+        fetched_pdf_sha256=fetched_pdf_sha256,
+    )
 
 
 def _should_skip_existing_email(
@@ -503,6 +623,14 @@ def _should_skip_existing_email(
             from app.models.catalog import is_service_active
 
             if is_service_active(existing.service_detected):
+                if (
+                    existing.service_detected == ServiceName.BLINKIT.value
+                    and existing.bill_id is None
+                    and (existing.error or "").startswith("No bill data extracted")
+                    and (existing.raw_html or existing.raw_text)
+                    and extract_blinkit_invoice_links(existing.raw_html, existing.raw_text)
+                ):
+                    return False
                 if existing.raw_html is not None and get_parser(existing.service_detected) is not None:
                     return True
                 return False
@@ -543,13 +671,19 @@ async def _process_single_message(
             and not any(att.sha256 for att in existing.attachments if att.is_pdf)
         )
         if (
-            existing.status == ProcessedEmailStatus.PENDING
+            existing.status
+            in {
+                ProcessedEmailStatus.PENDING,
+                ProcessedEmailStatus.SKIPPED,
+                ProcessedEmailStatus.FAILED,
+            }
             and existing.service_detected
             and (existing.raw_html or existing.raw_text)
             and get_parser(existing.service_detected) is not None
             and not has_undownloaded_pdf
         ):
-            status, bill_id, note, created, _ = await _try_parse_email_to_bill(
+            prev_status = existing.status
+            parse_res = await _try_parse_email_to_bill(
                 service_slug=existing.service_detected,
                 sender=existing.sender,
                 subject=existing.subject,
@@ -557,19 +691,24 @@ async def _process_single_message(
                 html_content=existing.raw_html,
                 text_content=existing.raw_text,
                 gmail_message_id=msg_id,
+                settings=settings,
             )
-            existing.status = status
-            existing.bill_id = bill_id
-            existing.error = note
+            existing.status = parse_res.status
+            existing.bill_id = parse_res.bill_id
+            existing.error = parse_res.error
+            if parse_res.invoice_link_url is not None:
+                existing.invoice_link_url = parse_res.invoice_link_url[:2048]
+            if parse_res.fetched_pdf_sha256 is not None:
+                existing.fetched_pdf_sha256 = parse_res.fetched_pdf_sha256[:64]
             await existing.save()
-            if status == ProcessedEmailStatus.SKIPPED:
+            if parse_res.status == ProcessedEmailStatus.SKIPPED:
                 return _MessageProcessResult(outcome="skipped")
-            if status == ProcessedEmailStatus.FAILED:
+            if parse_res.status == ProcessedEmailStatus.FAILED:
                 return _MessageProcessResult(outcome="failed")
             return _MessageProcessResult(
                 outcome="processed",
-                bill_created=created,
-                was_previously_counted=True,
+                bill_created=parse_res.bill_created,
+                was_previously_counted=(prev_status == ProcessedEmailStatus.PENDING),
             )
 
     was_previously_counted = (
@@ -681,7 +820,7 @@ async def _process_single_message(
     attachment_metas = [_to_attachment_meta(att) for att in extracted_attachments]
     has_pdf = any(att.is_pdf for att in attachment_metas)
 
-    email_status, bill_id, note, bill_created, _ = await _try_parse_email_to_bill(
+    parse_res = await _try_parse_email_to_bill(
         service_slug=active_match.service,
         sender=headers.sender,
         subject=headers.subject,
@@ -690,6 +829,7 @@ async def _process_single_message(
         text_content=raw_text,
         gmail_message_id=msg_id,
         attachments=extracted_attachments,
+        settings=settings,
     )
 
     await _upsert_processed_email(
@@ -700,26 +840,28 @@ async def _process_single_message(
         sender=headers.sender,
         subject=headers.subject,
         received_at=headers.received_at,
-        status=email_status,
+        status=parse_res.status,
         service_detected=active_match.service,
-        bill_id=bill_id,
+        bill_id=parse_res.bill_id,
         has_pdf_attachment=has_pdf,
         attachments=attachment_metas,
-        error=note,
+        invoice_link_url=parse_res.invoice_link_url,
+        fetched_pdf_sha256=parse_res.fetched_pdf_sha256,
+        error=parse_res.error,
         raw_snippet=full_msg.get("snippet"),
         raw_html=raw_html,
         raw_text=raw_text,
     )
 
-    if email_status == ProcessedEmailStatus.SKIPPED:
+    if parse_res.status == ProcessedEmailStatus.SKIPPED:
         return _MessageProcessResult(outcome="skipped")
-    if email_status == ProcessedEmailStatus.FAILED:
+    if parse_res.status == ProcessedEmailStatus.FAILED:
         return _MessageProcessResult(outcome="failed")
 
     return _MessageProcessResult(
         outcome="processed",
-        is_pending_parse=(email_status == ProcessedEmailStatus.PENDING),
-        bill_created=bill_created,
+        is_pending_parse=(parse_res.status == ProcessedEmailStatus.PENDING),
+        bill_created=parse_res.bill_created,
         was_previously_counted=was_previously_counted,
     )
 
@@ -822,6 +964,26 @@ async def _execute_sync_run(
                     candidate_ids.append(doc.gmail_message_id)
                     seen_candidate_ids.add(doc.gmail_message_id)
                     existing_by_id[doc.gmail_message_id] = doc
+
+            if settings.blinkit_fetch_invoice_links and _is_pdf_parser_available():
+                blinkit_link_backlog = await ProcessedEmail.find(
+                    {
+                        "service_detected": ServiceName.BLINKIT.value,
+                        "status": ProcessedEmailStatus.SKIPPED.value,
+                        "bill_id": None,
+                    }
+                ).to_list()
+                for doc in blinkit_link_backlog:
+                    if doc.gmail_message_id in seen_candidate_ids:
+                        continue
+                    if (
+                        (doc.error or "").startswith("No bill data extracted")
+                        and (doc.raw_html or doc.raw_text)
+                        and extract_blinkit_invoice_links(doc.raw_html, doc.raw_text)
+                    ):
+                        candidate_ids.append(doc.gmail_message_id)
+                        seen_candidate_ids.add(doc.gmail_message_id)
+                        existing_by_id[doc.gmail_message_id] = doc
 
         sync_state.current_run_total = len(candidate_ids)
         await sync_state.save()
@@ -1158,11 +1320,13 @@ async def reparse_stored_emails(
     include_failed: bool = False,
     include_skipped: bool = False,
     limit: int = 200,
+    settings: Settings | None = None,
 ) -> SyncReparseResponse:
-    """Re-run registered HTML parsers over stored ProcessedEmail payloads without Gmail calls."""
+    """Re-run registered HTML parsers & Blinkit link fetchers over stored ProcessedEmail payloads."""
     if not 1 <= limit <= 1000:
         raise ValueError("limit must be between 1 and 1000")
 
+    cfg = settings or get_settings()
     active_task = _active_sync_tasks.get(GMAIL_SYNC_SOURCE)
     if active_task is not None and not active_task.done():
         raise SyncAlreadyRunningError("Cannot reparse while a Gmail sync run is in progress.")
@@ -1200,7 +1364,7 @@ async def reparse_stored_emails(
 
         evaluated += 1
         try:
-            status, bill_id, note, created, upgraded = await _try_parse_email_to_bill(
+            parse_res = await _try_parse_email_to_bill(
                 service_slug=service_slug,
                 sender=doc.sender,
                 subject=doc.subject,
@@ -1208,21 +1372,26 @@ async def reparse_stored_emails(
                 html_content=doc.raw_html,
                 text_content=doc.raw_text,
                 gmail_message_id=doc.gmail_message_id,
+                settings=cfg,
             )
-            doc.status = status
-            doc.bill_id = bill_id
-            doc.error = note
+            doc.status = parse_res.status
+            doc.bill_id = parse_res.bill_id
+            doc.error = parse_res.error
+            if parse_res.invoice_link_url is not None:
+                doc.invoice_link_url = parse_res.invoice_link_url[:2048]
+            if parse_res.fetched_pdf_sha256 is not None:
+                doc.fetched_pdf_sha256 = parse_res.fetched_pdf_sha256[:64]
             await doc.save()
 
-            if status == ProcessedEmailStatus.PROCESSED:
+            if parse_res.status == ProcessedEmailStatus.PROCESSED:
                 processed += 1
-                if created:
+                if parse_res.bill_created:
                     bills_created += 1
-                if upgraded:
+                if parse_res.bill_upgraded:
                     bills_upgraded += 1
-            elif status == ProcessedEmailStatus.SKIPPED:
+            elif parse_res.status == ProcessedEmailStatus.SKIPPED:
                 skipped += 1
-            elif status == ProcessedEmailStatus.FAILED:
+            elif parse_res.status == ProcessedEmailStatus.FAILED:
                 failed += 1
         except Exception as exc:
             logger.exception("Failed reparsing stored email '%s': %s", doc.gmail_message_id, exc)

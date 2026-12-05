@@ -654,6 +654,7 @@ def _build_features_matrix(
             summary=pdf_summary,
             checks=[
                 f"module app.parsers.pdf_parser: {'present' if pdf_ready else 'pending'}",
+                f"service blinkit_invoice: {'present' if _module_exists('app.services.blinkit_invoice') else 'pending'}",
                 f"upload_route: {'mounted' if pdf_upload_route else 'pending'}",
             ],
         )

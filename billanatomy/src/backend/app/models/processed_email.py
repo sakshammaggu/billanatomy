@@ -55,6 +55,8 @@ class ProcessedEmailFields(BaseModel):
     bill_id: str | None = Field(default=None, max_length=64)
     has_pdf_attachment: bool = False
     attachments: list[EmailAttachmentMeta] = Field(default_factory=list)
+    invoice_link_url: str | None = Field(default=None, max_length=2048)
+    fetched_pdf_sha256: str | None = Field(default=None, max_length=64)
     error: str | None = Field(default=None, max_length=2000)
     raw_snippet: str | None = Field(default=None, max_length=1000)
     raw_html: str | None = Field(default=None, max_length=2_000_000)
@@ -83,6 +85,8 @@ class ProcessedEmailFields(BaseModel):
         "thread_id",
         "history_id",
         "bill_id",
+        "invoice_link_url",
+        "fetched_pdf_sha256",
         "error",
         "raw_snippet",
         mode="before",

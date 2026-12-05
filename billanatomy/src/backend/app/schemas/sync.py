@@ -56,6 +56,8 @@ class ProcessedEmailResponse(BaseModel):
     bill_id: str | None = None
     has_pdf_attachment: bool
     attachments: list[EmailAttachmentMeta] = Field(default_factory=list)
+    invoice_link_url: str | None = None
+    fetched_pdf_sha256: str | None = None
     has_html: bool = False
     has_text: bool = False
     error: str | None = None

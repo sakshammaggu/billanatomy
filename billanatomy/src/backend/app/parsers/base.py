@@ -143,9 +143,9 @@ DEFAULT_RECEIPT_SUBJECT_KEYWORDS: tuple[str, ...] = (
 )
 
 NON_ITEM_LABEL_RE = re.compile(
-    r"\b(?:"
+    r"(?:^total(?:\s*\([^)]*\))?$|^(?:invoice|total)\s+(?:value|amount|invoice\s+value)$|\b(?:"
     r"item(?:s)?\s*(?:total|bill|sub[\s-]*total)|food\s*total|cart\s*total|product\s*total|ticket(?:s)?\s*total|"
-    r"total\s*mrp|sub[\s-]*total|grand\s*total|bill\s*total|order\s*total|"
+    r"total\s*mrp|sub[\s-]*total|grand\s*total|bill\s*total|order\s*total|invoice\s*total|total\s*invoice\s*value|"
     r"net\s*(?:amount|payable|total)|total\s*(?:paid|payable|amount|bill|charges?|savings?|discount|tax(?:es)?)|"
     r"amount\s*(?:paid|payable|charged|due)|to\s*pay|paid\s*(?:via|using|with|by)|"
     r"delivery\s*(?:charge|fee|partner)|platform\s*(?:fee|charge)|handling\s*(?:fee|charge)|"
@@ -157,7 +157,7 @@ NON_ITEM_LABEL_RE = re.compile(
     r"round(?:ing|\s*off)|order\s*(?:id|no|number|date|time)|invoice\s*(?:id|no|number|date)|"
     r"booking\s*(?:id|no)|trip\s*(?:id|no)|gstin|fssai|hsn|sac|"
     r"delivered\s*(?:to|at|from)|ordered\s*(?:from|on|at)|bill\s*to|ship\s*to|customer|phone|mobile|address"
-    r")\b",
+    r")\b)",
     re.IGNORECASE,
 )
 _ITEM_HEADER_CELL_RE = re.compile(
@@ -949,13 +949,38 @@ def extract_retail_financials(
             continue
 
         # Grand / payable totals (ordered before partial labels)
-        if any(k in low for k in ("grand total", "total paid", "amount paid", "net payable", "final total")):
+        if any(
+            k in low
+            for k in (
+                "grand total",
+                "total paid",
+                "amount paid",
+                "net payable",
+                "final total",
+                "total invoice value",
+                "invoice total",
+            )
+        ):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 total_candidates.append((4, amt))
             continue
 
-        if any(k in low for k in ("bill total", "order total", "total bill", "to pay", "total payable", "amount charged")):
+        if any(
+            k in low
+            for k in (
+                "bill total",
+                "order total",
+                "total bill",
+                "to pay",
+                "total payable",
+                "amount payable",
+                "amount charged",
+                "invoice value",
+                "total amount",
+                "net amount",
+            )
+        ):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 total_candidates.append((3, amt))

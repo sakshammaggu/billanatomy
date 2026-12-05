@@ -178,6 +178,7 @@ async def reparse_emails(
             include_failed=payload.include_failed,
             include_skipped=payload.include_skipped,
             limit=payload.limit,
+            settings=settings,
         )
     except SyncAlreadyRunningError as exc:
         raise HTTPException(
