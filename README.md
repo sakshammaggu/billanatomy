@@ -46,6 +46,8 @@ curl http://localhost:8000/api/status
 curl http://localhost:8000/api/sync/status
 # Re-run Wave 1 HTML parsers over stored pending emails without hitting Gmail
 curl -X POST http://localhost:8000/api/sync/reparse -H "Content-Type: application/json" -d "{}"
+# Upload and parse a PDF invoice (append ?save=false for preview without saving)
+curl -X POST http://localhost:8000/api/bills/upload-pdf -F "file=@invoice.pdf"
 ```
 
 Run backend tests:

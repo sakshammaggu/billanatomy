@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **PR 6 — PDF Invoice Parser & Upload Endpoint**
+  - Implemented `app/parsers/pdf_parser.py` using `pdfplumber` (text, layout-spaced text, and bordered multi-column tables across all pages) with `PyPDF2` fallback, encrypted/corrupt/blank PDF domain exceptions (`InvalidPDFError`, `PDFEncryptedError`, `PDFNoTextError`, `PDFNoBillDataError`), non-blocking `asyncio.to_thread` execution, and filename traversal sanitization.
+  - Added Wave 1 PDF service identification (`identify_service_from_pdf`) disambiguating `"District by Zomato"` / `"Zomato Entertainment"` (`district`) and `"Blinkit"` / `"Blink Commerce"` (`blinkit`) from `zomato` and `uber`, plus generic `other` fallback.
+  - Added PDF table column mapping (`Sr`, `Item/Particulars`, `Qty`, `Rate`, `Taxable`, `CGST/SGST`, `Total`), multi-line item wrapping, pre-tax vs post-tax GST reconciliation, inline multi-key colon pair splitting, and shared Uber/District parser helpers (`extract_uber_financials`, `categorize_district_items`, `extract_district_labeled_items`).
+  - Added shared idempotent `persist_parsed_bill`, `should_upgrade_existing_bill`, and `apply_bill_upgrade` in `app/services/bill_service.py` (with `is_reviewed` protection and SHA-256 / `order_ref` deduplication) and wired PDF attachment priority + `PENDING` PDF backlog draining into `app/services/sync_engine.py`.
+  - Mounted `POST /api/bills/upload-pdf` (`app/api/bills.py`, `PDFUploadResponse` in `app/schemas/bill.py`, `pdf_max_upload_bytes` in `app/config.py`, `python-multipart` in `requirements.txt`) supporting optional `service` override and `save=false` preview mode; `/api/status` now dynamically reports `PDF Invoice Parser & Upload` as `live`.
+  - Added pure-Python vector/text binary PDF fixtures and comprehensive tests (`tests/pdf_fixtures.py`, `tests/test_pdf_parser.py`, updated `tests/test_sync_engine.py` and `tests/test_status.py`).
+
 - **PR 5 — HTML Email Parsers (Wave 1)**
   - Implemented `app/parsers/base.py` with `BaseEmailParser`, `validate_bill` / `determine_detail_level` (`full`, `parsed_needs_check`, `totals_only` with ₹1 rounding tolerance), nested layout-table extraction, strikethrough MRP removal (`<del>`, `<s>`, `line-through`), INR currency/FREE parsing, IST-to-UTC timestamp parsing, unit-vs-line item price reconciliation, inclusive GST breakup protection, and shared retail financial extraction.
   - Built Wave 1 active email parsers:
