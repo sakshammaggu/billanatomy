@@ -74,6 +74,27 @@ def test_classify_email_distinguishes_active_wave2_and_promos() -> None:
     promo = classify_email("Zomato <offers@zomato.com>", "Flat 60% OFF cravings tonight!")
     assert promo is None
 
+    blinkit_subdomain = classify_email(
+        "Blinkit Orders <orders@mail.blinkit.com>",
+        "Download your Blinkit order invoice",
+    )
+    assert blinkit_subdomain is not None
+    assert blinkit_subdomain.service == "blinkit"
+    assert blinkit_subdomain.match_reason == "domain_receipt"
+
+    blinkit_promo = classify_email(
+        "Blinkit <offers@blinkit.com>",
+        "Flat 50% OFF cravings on Blinkit!",
+    )
+    assert blinkit_promo is None
+
+    blinkit_via_zomato = classify_email(
+        "Zomato <no-reply@zomato.com>",
+        "Your Blinkit order invoice #BLK-101",
+    )
+    assert blinkit_via_zomato is not None
+    assert blinkit_via_zomato.service == "blinkit"
+
     pdf_hint = classify_email(
         "Billing <billing@district.in>",
         "Confirmation",

@@ -646,3 +646,61 @@ async def test_upload_pdf_endpoint_validates_inputs_sizes_and_errors(
         files={"file": ("terms.pdf", non_bill, "application/pdf")},
     )
     assert non_bill_resp.status_code == 422
+
+
+async def test_parse_split_two_page_blinkit_gst_pdf_with_total_rows() -> None:
+    """Two-page Blinkit GST PDF (goods + service fee tax invoices) excludes Total rows and reconciles FULL."""
+    page1 = PDFPageSpec(
+        text_lines=[
+            (40, 755, "Tax Invoice - Goods"),
+            (40, 735, "Sold by: Blink Commerce Private Limited"),
+            (40, 715, "Dark Store: Koramangala Hub"),
+            (40, 695, "Order ID: BLK-SPLIT-801    Invoice Date: 05 Dec 2026, 04:15 PM IST"),
+        ],
+        tables=[
+            PDFTableSpec(
+                top_y=660,
+                col_widths=[30, 200, 45, 70, 80],
+                rows=[
+                    ["Sr", "Item Description", "Qty", "Rate", "Amount"],
+                    ["1", "Amul Gold Milk 1L", "2", "68.00", "136.00"],
+                    ["2", "Farm Eggs Pack of 6", "1", "104.00", "104.00"],
+                    ["", "Total", "3", "", "₹240.00"],
+                ],
+            )
+        ],
+    )
+    page2 = PDFPageSpec(
+        text_lines=[
+            (40, 755, "Tax Invoice - Services (Blink Commerce)"),
+            (40, 735, "Order ID: BLK-SPLIT-801"),
+        ],
+        tables=[
+            PDFTableSpec(
+                top_y=680,
+                col_widths=[260, 120],
+                rows=[
+                    ["Particulars", "Total"],
+                    ["Handling Charge", "₹9.00"],
+                    ["Delivery Charge", "₹20.00"],
+                    ["Total Invoice Value", "₹29.00"],
+                ],
+            )
+        ],
+    )
+    pdf_bytes = build_pdf_bytes([page1, page2])
+    result = await parse_pdf_bytes(pdf_bytes, filename="blinkit_split.pdf")
+
+    assert result.detected_service == "blinkit"
+    assert result.detected_vertical == "quick_commerce"
+    bill = result.bill
+    assert bill is not None
+    assert bill.order_ref == "BLK-SPLIT-801"
+    assert bill.merchant_name == "Blinkit - Koramangala Hub"
+    assert len(bill.items) == 2
+    assert [i.name for i in bill.items] == ["Amul Gold Milk 1L", "Farm Eggs Pack of 6"]
+    assert bill.items_subtotal == 240.0
+    assert bill.charges.handling_fee == 9.0
+    assert bill.charges.delivery_fee == 20.0
+    assert bill.total_paid == 269.0
+    assert bill.detail_level == DetailLevel.FULL

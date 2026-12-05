@@ -35,7 +35,7 @@ from app.services import gmail as gmail_service
 from app.services import sync_engine
 from app.utils.crypto import encrypt_secret
 from tests.fake_mongo import InMemoryAsyncDatabase
-from tests.pdf_fixtures import make_text_pdf
+from tests.pdf_fixtures import PDFPageSpec, PDFTableSpec, build_pdf_bytes, make_text_pdf
 
 
 def _b64url(data: str | bytes) -> str:
@@ -959,3 +959,273 @@ async def test_sync_picks_richest_bill_from_multiple_pdf_attachments(
     assert bills[0].source_file_path == "tax_invoice.pdf"
     assert bills[0].merchant_name == "Punjab Grill"
     assert bills[0].items[0].name == "Dal Makhani"
+
+
+async def test_sync_fetches_blinkit_invoice_link_redirects_and_upgrades(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync follows Blinkit invoice links in emails (without PDF attachment), downloads PDF, and populates DB."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    blinkit_pdf_full = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 755, "Blink Commerce Private Limited (Blinkit)"),
+                    (40, 735, "Dark Store: HSR Sector 2 Hub"),
+                    (40, 715, "Order ID: BLK-LINK-901    Order Date: 04 Dec 2026, 07:30 PM IST"),
+                    (40, 695, "Paid via: Google Pay (UPI)"),
+                ],
+                tables=[
+                    PDFTableSpec(
+                        top_y=660,
+                        col_widths=[240, 50, 80, 90],
+                        rows=[
+                            ["Item", "Qty", "Rate", "Amount"],
+                            ["Amul Gold Milk 500ml", "2", "34.00", "68.00"],
+                            ["Brown Bread", "1", "50.00", "50.00"],
+                            ["Handling Charge", "", "", "9.00"],
+                            ["Small Cart Fee", "", "", "15.00"],
+                            ["Delivery Charge", "", "", "25.00"],
+                            ["Coupon (BLINK20)", "", "", "-20.00"],
+                            ["Grand Total", "", "", "₹147.00"],
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+
+    blinkit_upgrade_pdf = make_text_pdf(
+        [
+            "Blinkit Tax Invoice",
+            "Dark Store: Indiranagar Hub",
+            "Order ID: BLK-UPG-902",
+            "1 x Cold Coffee 250ml      ₹95.00",
+            "Handling Charge             ₹5.00",
+            "Grand Total               ₹100.00",
+        ]
+    )
+
+    # Pre-existing SKIPPED Blinkit link email from before link-fetching + TOTALS_ONLY email awaiting upgrade
+    await ProcessedEmail(
+        gmail_message_id="msg-blk-old-skipped",
+        sender="Blinkit <no-reply@blinkit.com>",
+        subject="Your Blinkit order invoice #BLK-LINK-901",
+        received_at=datetime(2026, 12, 4, 14, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected="blinkit",
+        error="No bill data extracted by 'blinkit' parser.",
+        raw_html=(
+            "<html><body><p>Your Blinkit order has been delivered.</p>"
+            '<a href="https://trk.blinkit.com/ls/click?upn=inv901">Download Invoice</a>'
+            '<a href="https://blinkit.com/unsubscribe">Unsubscribe</a></body></html>'
+        ),
+    ).insert()
+
+    from app.services import blinkit_invoice as blinkit_invoice_mod
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://trk.blinkit.com/ls/click?upn=inv901":
+            return httpx.Response(302, headers={"Location": "https://cdn.blinkit.com/invoices/BLK-LINK-901.pdf"})
+        if url == "https://cdn.blinkit.com/invoices/BLK-LINK-901.pdf":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/pdf"},
+                content=blinkit_pdf_full,
+            )
+        if url == "https://trk.blinkit.com/ls/click?upn=inv902":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/pdf"},
+                content=blinkit_upgrade_pdf,
+            )
+        return httpx.Response(404, text="Not Found")
+
+    async def _patched_fetch(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_transport)) as client:
+            return await _orig_fetch(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=client,
+                resolve_dns=False,
+            )
+
+    _orig_fetch = blinkit_invoice_mod.fetch_blinkit_invoice_pdf_from_email
+    monkeypatch.setattr(sync_engine, "fetch_blinkit_invoice_pdf_from_email", _patched_fetch)
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9500",
+        initial_ids=["msg-blk-upg", "msg-blk-badlink"],
+        messages={
+            "msg-blk-upg": _make_message(
+                "msg-blk-upg",
+                sender="Blinkit <orders@mail.blinkit.com>",
+                subject="Download your Blinkit order invoice #BLK-UPG-902",
+                html=(
+                    "<html><body><p>Order ID: BLK-UPG-902</p><p>Grand Total ₹100.00</p>"
+                    '<a href="https://trk.blinkit.com/ls/click?upn=inv902">Download Tax Invoice</a>'
+                    "</body></html>"
+                ),
+            ),
+            "msg-blk-badlink": _make_message(
+                "msg-blk-badlink",
+                sender="Blinkit <no-reply@blinkit.com>",
+                subject="Your Blinkit order invoice #BLK-404",
+                html=(
+                    "<html><body><p>Click below to download your PDF invoice.</p>"
+                    '<a href="https://cdn.blinkit.com/invoices/missing.pdf">Download Invoice</a>'
+                    "</body></html>"
+                ),
+            ),
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post("/api/sync/trigger")
+    assert resp.status_code == 200
+    summary = resp.json()["summary"]
+    assert summary["total"] == 3  # 2 from Gmail + 1 drained old SKIPPED Blinkit link email
+    assert summary["processed"] == 2
+    assert summary["failed"] == 1
+    assert summary["bills_created"] == 2
+
+    bills = await Bill.find(Bill.source_service == "blinkit").to_list()
+    by_ref = {b.order_ref: b for b in bills}
+    assert set(by_ref.keys()) == {"BLK-LINK-901", "BLK-UPG-902"}
+
+    b1 = by_ref["BLK-LINK-901"]
+    assert b1.source_type == SourceType.PDF
+    assert b1.detail_level == DetailLevel.FULL
+    assert b1.merchant_name == "Blinkit - HSR Sector 2 Hub"
+    assert len(b1.items) == 2
+    assert b1.charges.handling_fee == 9.0
+    assert b1.charges.small_cart_fee == 15.0
+    assert b1.charges.delivery_fee == 25.0
+    assert b1.discounts.coupon_code == "BLINK20"
+    assert b1.discounts.coupon_discount == 20.0
+    assert b1.total_paid == 147.0
+    assert b1.payment_method == "Google Pay (UPI)"
+    assert b1.metadata["invoice_source"] == "email_link"
+    assert b1.metadata["invoice_link_url"] == "https://trk.blinkit.com/ls/click?upn=inv901"
+    assert b1.metadata["invoice_final_url"] == "https://cdn.blinkit.com/invoices/BLK-LINK-901.pdf"
+
+    email_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-blk-old-skipped")
+    assert email_doc is not None
+    assert email_doc.status == ProcessedEmailStatus.PROCESSED
+    assert email_doc.bill_id == str(b1.id)
+    assert email_doc.invoice_link_url == "https://trk.blinkit.com/ls/click?upn=inv901"
+    assert email_doc.fetched_pdf_sha256 is not None
+
+    failed_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-blk-badlink")
+    assert failed_doc is not None
+    assert failed_doc.status == ProcessedEmailStatus.FAILED
+    assert "404" in (failed_doc.error or "")
+
+    # Verify /api/sync/emails DTO includes invoice_link_url and fetched_pdf_sha256
+    emails_api = await client.get("/api/sync/emails", params={"service": "blinkit"})
+    assert emails_api.status_code == 200
+    items_by_id = {row["gmail_message_id"]: row for row in emails_api.json()["items"]}
+    assert items_by_id["msg-blk-old-skipped"]["invoice_link_url"] == "https://trk.blinkit.com/ls/click?upn=inv901"
+    assert items_by_id["msg-blk-old-skipped"]["fetched_pdf_sha256"] == email_doc.fetched_pdf_sha256
+
+    # Verify offline POST /api/sync/reparse retries failed Blinkit link email when link recovers
+    recovered_pdf = make_text_pdf(["Blinkit", "Order ID: BLK-404", "1 x Oat Milk ₹180.00", "Grand Total ₹180.00"])
+
+    # Also test upgrading an existing TOTALS_ONLY Blinkit bill when an email with invoice link is reparsed
+    existing_totals_bill = await Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-UPGRADE-505",
+        merchant_name="Blinkit",
+        order_date=datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc),
+        total_paid=215.0,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-blk-upgrade-505",
+        sender="Blinkit <no-reply@blinkit.com>",
+        subject="Your Blinkit order invoice #BLK-UPGRADE-505",
+        received_at=datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PENDING,
+        service_detected="blinkit",
+        raw_html=(
+            "<html><body><p>Order ID: BLK-UPGRADE-505</p><p>Grand Total ₹215.00</p>"
+            '<a href="https://trk.blinkit.com/ls/click?upn=upg505">Download Invoice</a>'
+            "</body></html>"
+        ),
+    ).insert()
+    upgrade_full_pdf = make_text_pdf(
+        [
+            "Blinkit Tax Invoice",
+            "Dark Store: Whitefield Hub",
+            "Order ID: BLK-UPGRADE-505",
+            "2 x Greek Yogurt          ₹190.00",
+            "Handling Charge            ₹10.00",
+            "Delivery Charge            ₹15.00",
+            "Grand Total               ₹215.00",
+        ]
+    )
+
+    def _recovered_transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://cdn.blinkit.com/invoices/missing.pdf":
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=recovered_pdf)
+        if str(request.url) == "https://trk.blinkit.com/ls/click?upn=upg505":
+            return httpx.Response(302, headers={"Location": "https://cdn.blinkit.com/invoices/BLK-UPGRADE-505.pdf"})
+        if str(request.url) == "https://cdn.blinkit.com/invoices/BLK-UPGRADE-505.pdf":
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=upgrade_full_pdf)
+        return httpx.Response(404)
+
+    async def _patched_fetch_recovered(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_recovered_transport)) as client:
+            return await _orig_fetch(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=client,
+                resolve_dns=False,
+            )
+
+    monkeypatch.setattr(sync_engine, "fetch_blinkit_invoice_pdf_from_email", _patched_fetch_recovered)
+    reparse_resp = await client.post("/api/sync/reparse", json={"service": "blinkit", "include_failed": True})
+    assert reparse_resp.status_code == 200
+    reparse_data = reparse_resp.json()
+    assert reparse_data["evaluated"] == 2
+    assert reparse_data["processed"] == 2
+    assert reparse_data["bills_created"] == 1
+    assert reparse_data["bills_upgraded"] == 1
+    recovered_bill = await Bill.find_one({"source_service": "blinkit", "order_ref": "BLK-404"})
+    assert recovered_bill is not None
+    assert recovered_bill.total_paid == 180.0
+    assert recovered_bill.detail_level == DetailLevel.FULL
+
+    upgraded_bill = await Bill.get(existing_totals_bill.id)
+    assert upgraded_bill is not None
+    assert upgraded_bill.detail_level == DetailLevel.FULL
+    assert upgraded_bill.source_type == SourceType.PDF
+    assert upgraded_bill.merchant_name == "Blinkit - Whitefield Hub"
+    assert len(upgraded_bill.items) == 1
+    assert upgraded_bill.items[0].name == "Greek Yogurt"
+    assert upgraded_bill.charges.handling_fee == 10.0
+    assert upgraded_bill.charges.delivery_fee == 15.0
+    assert upgraded_bill.metadata["invoice_source"] == "email_link"
