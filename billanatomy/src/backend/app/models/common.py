@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated, Any
 
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, TypeAdapter
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATETIME_ADAPTER = TypeAdapter(datetime)
+_VERTICAL_ALIASES: dict[str, str] = {
+    "quick-commerce": "quick_commerce",
+}
 
 
 def utc_now() -> datetime:
@@ -42,6 +47,54 @@ def normalize_slug(value: str) -> str:
             f"Invalid identifier '{value}'. Expected lowercase alphanumeric slug with '_' or '-'."
         )
     return cleaned
+
+
+def normalize_vertical_slug(value: str) -> str:
+    """Normalize vertical slugs, mapping hyphenated aliases like 'quick-commerce'."""
+    slug = normalize_slug(value)
+    return _VERTICAL_ALIASES.get(slug, slug)
+
+
+def parse_filter_datetime(
+    raw_value: str | datetime,
+    *,
+    end_of_day_if_date_only: bool = False,
+) -> datetime:
+    """Parse an ISO date or datetime query parameter into a UTC datetime.
+
+    Pure ``YYYY-MM-DD`` dates expand to start-of-day (``00:00:00Z``) or inclusive
+    end-of-day (``23:59:59.999999Z``) when ``end_of_day_if_date_only`` is True.
+    """
+    if isinstance(raw_value, datetime):
+        return ensure_utc(raw_value)
+    cleaned = raw_value.strip()
+    if not cleaned:
+        raise ValueError("Datetime filter value cannot be blank")
+    if _DATE_ONLY_RE.match(cleaned):
+        parsed_date = date.fromisoformat(cleaned)
+        if end_of_day_if_date_only:
+            return datetime(
+                parsed_date.year,
+                parsed_date.month,
+                parsed_date.day,
+                23,
+                59,
+                59,
+                999999,
+                tzinfo=timezone.utc,
+            )
+        return datetime(
+            parsed_date.year,
+            parsed_date.month,
+            parsed_date.day,
+            0,
+            0,
+            0,
+            0,
+            tzinfo=timezone.utc,
+        )
+    parsed_dt = _DATETIME_ADAPTER.validate_python(cleaned)
+    return ensure_utc(parsed_dt)
 
 
 def strip_optional_str(value: str | None) -> str | None:
