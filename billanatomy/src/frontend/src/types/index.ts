@@ -54,6 +54,17 @@ export interface BillDiscounts {
   total_discount: number;
 }
 
+export interface BillSourcePDF {
+  sha256: string;
+  filename: string;
+  label: string;
+  original_filename?: string | null;
+  size_bytes: number;
+  source_kind: "attachment" | "email_link" | "upload";
+  source_url?: string | null;
+  is_primary: boolean;
+}
+
 export interface Bill {
   id: string;
   source_service: ServiceName | string;
@@ -62,6 +73,7 @@ export interface Bill {
   merchant_name: string;
   canonical_merchant?: string | null;
   order_date: string;
+  order_date_has_time?: boolean;
   parsed_at: string;
   items: BillItem[];
   charges: BillCharges;
@@ -73,6 +85,7 @@ export interface Bill {
   source_type: SourceType;
   source_email_id?: string | null;
   source_file_path?: string | null;
+  source_pdfs?: BillSourcePDF[];
   raw_content_ref?: string | null;
   metadata?: Record<string, unknown>;
   user_rating?: number | null;
@@ -358,6 +371,7 @@ export interface BillSummary {
   merchant_name: string;
   canonical_merchant?: string | null;
   order_date: string;
+  order_date_has_time?: boolean;
   total_paid: number;
   currency: string;
   hidden_fees_total: number;

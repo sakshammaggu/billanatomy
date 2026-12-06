@@ -59,6 +59,26 @@ export function formatBillDate(
 }
 
 /**
+ * Format a bill date respecting whether the receipt contains an explicit clock time.
+ */
+export function formatBillDisplayDate(
+  value: string | Date,
+  options: { hasTime?: boolean; variant?: "short" | "long" } = {}
+): string {
+  const { hasTime = true, variant = "short" } = options;
+  if (!hasTime) {
+    return formatBillDate(
+      value,
+      variant === "long" ? "EEE, MMM d, yyyy" : "MMM d"
+    );
+  }
+  return formatBillDate(
+    value,
+    variant === "long" ? "EEE, MMM d, yyyy 'at' h:mm a" : "MMM d, h:mm a"
+  );
+}
+
+/**
  * Format a timestamp relative to the current time (e.g., "5 minutes ago").
  */
 export function formatRelativeTime(value: string | Date): string {

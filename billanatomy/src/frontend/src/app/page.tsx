@@ -1,12 +1,15 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Database,
   Layers,
   Mail,
@@ -61,6 +64,45 @@ const SUBSECTION_VERTICALS: Array<{ id: Vertical; label: string }> = [
   { id: "events", label: "Events" },
 ];
 
+const SUBSECTION_VERTICAL_IDS = new Set<string>(
+  SUBSECTION_VERTICALS.map((v) => v.id)
+);
+
+const PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
+
+function UrlBillFilterSync({
+  onSelectUrlFilter,
+}: {
+  onSelectUrlFilter: (vertical: Vertical | null, service: string | null) => void;
+}) {
+  const searchParams = useSearchParams();
+  const lastAppliedQueryRef = useRef<string | null>(null);
+  const queryKey = searchParams.toString();
+
+  useEffect(() => {
+    if (lastAppliedQueryRef.current === queryKey) {
+      return;
+    }
+    const previousQuery = lastAppliedQueryRef.current;
+    lastAppliedQueryRef.current = queryKey;
+
+    const rawVertical = searchParams.get("vertical");
+    const rawService = searchParams.get("service");
+    if (rawVertical && SUBSECTION_VERTICAL_IDS.has(rawVertical)) {
+      onSelectUrlFilter(
+        rawVertical as Vertical,
+        rawService && rawService.trim().length > 0 ? rawService.trim() : null
+      );
+      return;
+    }
+    if (previousQuery !== null && !rawVertical) {
+      onSelectUrlFilter(null, null);
+    }
+  }, [queryKey, searchParams, onSelectUrlFilter]);
+
+  return null;
+}
+
 export default function HomePage() {
   const { mutate: mutateGlobal } = useSWRConfig();
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
@@ -69,9 +111,26 @@ export default function HomePage() {
   const [filterVertical, setFilterVertical] = useState<Vertical>("quick_commerce");
   const [filterService, setFilterService] = useState<string | null>(null);
   const [useVerticalFilter, setUseVerticalFilter] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(10);
   const [isUploadingPdf, setIsUploadingPdf] = useState(false);
   const [uploadNotice, setUploadNotice] = useState("");
   const [uploadError, setUploadError] = useState("");
+
+  const handleSelectUrlFilter = useCallback(
+    (vertical: Vertical | null, service: string | null) => {
+      if (vertical) {
+        setUseVerticalFilter(true);
+        setFilterVertical(vertical);
+        setFilterService(service);
+      } else {
+        setUseVerticalFilter(false);
+        setFilterService(null);
+      }
+      setPage(1);
+    },
+    []
+  );
 
   const {
     data: health,
@@ -93,10 +152,11 @@ export default function HomePage() {
     ? {
         vertical: filterVertical,
         service: filterService ?? undefined,
-        limit: 5,
+        page,
+        limit: pageSize,
         sort_by: "order_date" as const,
       }
-    : { limit: 5, sort_by: "order_date" as const };
+    : { page, limit: pageSize, sort_by: "order_date" as const };
 
   const {
     data: billsData,
@@ -224,8 +284,13 @@ export default function HomePage() {
         {/* Gmail OAuth Connection Card */}
         <GmailConnectionCard compact />
 
+        {/* Sync Sidebar URL filter params without blocking static shell */}
+        <Suspense fallback={null}>
+          <UrlBillFilterSync onSelectUrlFilter={handleSelectUrlFilter} />
+        </Suspense>
+
         {/* Recent Captured Bills Preview (BillCard + OrderDetailDrawer + ServiceSubsectionBar) */}
-        <Card>
+        <Card id="recent-bills">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <CardTitle className="flex items-center gap-2">
@@ -273,6 +338,7 @@ export default function HomePage() {
                   onClick={() => {
                     setUseVerticalFilter(false);
                     setFilterService(null);
+                    setPage(1);
                   }}
                 >
                   All Recent
@@ -290,6 +356,7 @@ export default function HomePage() {
                         setUseVerticalFilter(true);
                         setFilterVertical(v.id);
                         setFilterService(null);
+                        setPage(1);
                       }}
                     >
                       {v.label}
@@ -302,7 +369,10 @@ export default function HomePage() {
                 <ServiceSubsectionBar
                   vertical={filterVertical}
                   activeService={filterService ?? undefined}
-                  onSelectService={(svc) => setFilterService(svc)}
+                  onSelectService={(svc) => {
+                    setFilterService(svc);
+                    setPage(1);
+                  }}
                 />
               )}
             </div>
@@ -355,12 +425,13 @@ export default function HomePage() {
                     ? () => {
                         setUseVerticalFilter(false);
                         setFilterService(null);
+                        setPage(1);
                       }
                     : undefined
                 }
               />
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {billsData.items.map((bill) => (
                   <BillCard
                     key={bill.id}
@@ -372,18 +443,95 @@ export default function HomePage() {
                     }}
                   />
                 ))}
-                <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
-                  <span>
-                    Showing {billsData.items.length} of {billsData.total} bills
-                  </span>
-                  <span>
-                    Page total:{" "}
-                    {formatINR(
-                      billsData.items.reduce((acc, b) => acc + b.total_paid, 0),
-                      { showDecimals: true }
-                    )}
-                  </span>
-                </div>
+                {(() => {
+                  const totalPages = Math.max(
+                    1,
+                    Math.ceil(billsData.total / pageSize)
+                  );
+                  const startIdx =
+                    billsData.total === 0 ? 0 : (page - 1) * pageSize + 1;
+                  const endIdx = Math.min(
+                    billsData.total,
+                    startIdx + billsData.items.length - 1
+                  );
+                  return (
+                    <div className="flex flex-col gap-2.5 border-t border-border/70 pt-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>
+                          Showing {startIdx}–{endIdx} of {billsData.total} bills
+                        </span>
+                        <span className="text-muted-foreground/40">·</span>
+                        <span>
+                          Page total:{" "}
+                          <strong className="font-semibold text-foreground tabular-nums">
+                            {formatINR(
+                              billsData.items.reduce(
+                                (acc, b) => acc + b.total_paid,
+                                0
+                              ),
+                              { showDecimals: true }
+                            )}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1">
+                          <span className="mr-0.5 text-[11px]">Show</span>
+                          {PAGE_SIZE_OPTIONS.map((sizeOpt) => (
+                            <Button
+                              key={sizeOpt}
+                              type="button"
+                              size="xs"
+                              variant={
+                                pageSize === sizeOpt ? "secondary" : "ghost"
+                              }
+                              onClick={() => {
+                                setPageSize(sizeOpt);
+                                setPage(1);
+                              }}
+                              className="h-6 px-2 text-[11px]"
+                            >
+                              {sizeOpt}
+                            </Button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={page <= 1}
+                            onClick={() => setPage((p) => Math.max(1, p - 1))}
+                            aria-label="Previous page"
+                            className="h-7 gap-1 px-2"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                            <span>Prev</span>
+                          </Button>
+                          <span className="px-1.5 text-[11px] font-medium tabular-nums text-foreground">
+                            Page {page} of {totalPages}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={!billsData.has_more && page >= totalPages}
+                            onClick={() =>
+                              setPage((p) => Math.min(totalPages, p + 1))
+                            }
+                            aria-label="Next page"
+                            className="h-7 gap-1 px-2"
+                          >
+                            <span>Next</span>
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </CardContent>

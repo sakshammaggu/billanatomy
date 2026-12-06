@@ -187,6 +187,13 @@ export async function fetchBillById(billId: string): Promise<Bill> {
 }
 
 /**
+ * Build the backend API URL to view or download a DB-stored PDF attached to a bill.
+ */
+export function getBillPdfUrl(billId: string, sha256: string): string {
+  return `${API_BASE_URL}/api/bills/${encodeURIComponent(billId)}/pdfs/${encodeURIComponent(sha256)}`;
+}
+
+/**
  * Update a bill's editable fields, user rating, notes, tags, or review status.
  */
 export async function updateBill(

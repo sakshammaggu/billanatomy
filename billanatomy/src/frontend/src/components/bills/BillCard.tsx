@@ -16,7 +16,7 @@ import { DetailLevelBadge } from "@/components/bills/DetailLevelBadge";
 import { StarRating } from "@/components/bills/StarRating";
 import { Badge } from "@/components/ui/badge";
 import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
-import { cn, formatBillDate, formatINR } from "@/lib/utils";
+import { cn, formatBillDisplayDate, formatINR } from "@/lib/utils";
 import type { Bill, BillSummary, Vertical } from "@/types";
 
 type BillCardData = BillSummary | Bill;
@@ -136,7 +136,12 @@ export function BillCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-            <span>{formatBillDate(bill.order_date)}</span>
+            <span>
+              {formatBillDisplayDate(bill.order_date, {
+                hasTime: bill.order_date_has_time !== false,
+                variant: "short",
+              })}
+            </span>
             {itemsCount > 0 && (
               <>
                 <span aria-hidden="true">·</span>

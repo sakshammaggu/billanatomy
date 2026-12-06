@@ -220,10 +220,18 @@ export function Sidebar({
       );
     }
 
+    const linkHref = parentItem.vertical
+      ? `/?vertical=${encodeURIComponent(parentItem.vertical)}&service=${encodeURIComponent(service.id)}#recent-bills`
+      : `/?service=${encodeURIComponent(service.id)}#recent-bills`;
+
     return (
       <Tooltip key={service.id}>
         <TooltipTrigger asChild>
-          <div className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
+          <Link
+            href={linkHref}
+            onClick={onNavigate}
+            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
             <span
               className="h-2 w-2 shrink-0 rounded-full border border-black/10"
               style={{ backgroundColor: service.color }}
@@ -236,10 +244,10 @@ export function Sidebar({
             >
               Wave 1
             </Badge>
-          </div>
+          </Link>
         </TooltipTrigger>
         <TooltipContent side="right">
-          {service.label} parser ready · page ships in vertical PR
+          Filter {service.label} bills on dashboard · dedicated page ships in vertical PR
         </TooltipContent>
       </Tooltip>
     );
@@ -388,6 +396,14 @@ export function Sidebar({
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
                 )}
+              >
+                <span className="truncate">All {item.label}</span>
+              </Link>
+            ) : item.vertical ? (
+              <Link
+                href={`/?vertical=${encodeURIComponent(item.vertical)}#recent-bills`}
+                onClick={onNavigate}
+                className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
                 <span className="truncate">All {item.label}</span>
               </Link>

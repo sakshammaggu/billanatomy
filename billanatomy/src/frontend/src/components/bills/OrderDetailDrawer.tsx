@@ -35,10 +35,23 @@ import {
   isBillsCacheKey,
   useBillDetail,
 } from "@/hooks";
-import { getApiErrorMessage, updateBill } from "@/lib/api";
+import { getApiErrorMessage, getBillPdfUrl, updateBill } from "@/lib/api";
 import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
-import { formatBillDate, formatINR } from "@/lib/utils";
+import { formatBillDisplayDate, formatINR } from "@/lib/utils";
 import type { Bill, BillCharges, Vertical } from "@/types";
+
+function formatPdfSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 interface OrderDetailDrawerProps {
   billId: string | null;
@@ -270,6 +283,17 @@ export function OrderDetailDrawer({
       typeof data.metadata?.invoice_link_url === "string"
         ? data.metadata.invoice_link_url
         : null;
+    const sourcePdfs = data.source_pdfs ?? [];
+    const fallbackPdfSha =
+      typeof data.metadata?.pdf_sha256 === "string" &&
+      data.metadata.pdf_sha256.length === 64
+        ? data.metadata.pdf_sha256
+        : null;
+    const fallbackPdfName =
+      typeof data.metadata?.pdf_filename === "string" &&
+      data.metadata.pdf_filename.trim().length > 0
+        ? data.metadata.pdf_filename
+        : data.source_file_path;
 
     return (
       <div className="space-y-5 px-4 pb-6">
@@ -492,14 +516,75 @@ export function OrderDetailDrawer({
                 {data.parser_version ? ` (${data.parser_version})` : ""}
               </span>
             </div>
-            {data.source_file_path && (
+            {sourcePdfs.length > 0 ? (
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">
+                    {sourcePdfs.length > 1
+                      ? `PDF Documents (${sourcePdfs.length})`
+                      : "PDF Document"}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    Stored in DB · Click to view
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {sourcePdfs.map((pdf) => (
+                    <a
+                      key={pdf.sha256}
+                      href={getBillPdfUrl(data.id, pdf.sha256)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={
+                        pdf.original_filename &&
+                        pdf.original_filename !== pdf.filename
+                          ? `Original attachment: ${pdf.original_filename}`
+                          : pdf.filename
+                      }
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 transition-colors hover:border-primary/40 hover:bg-muted/60"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-mono text-[11px] font-medium text-primary hover:underline">
+                            {pdf.filename}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">
+                            {pdf.label}
+                            {pdf.size_bytes > 0
+                              ? ` · ${formatPdfSize(pdf.size_bytes)}`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            ) : fallbackPdfName && fallbackPdfSha ? (
+              <div className="flex items-center justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">
+                  PDF Document
+                </span>
+                <a
+                  href={getBillPdfUrl(data.id, fallbackPdfSha)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex max-w-[260px] items-center gap-1 truncate font-mono text-[11px] text-primary hover:underline"
+                >
+                  <span className="truncate">{fallbackPdfName}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              </div>
+            ) : data.source_file_path ? (
               <div className="flex items-center justify-between gap-3">
                 <span className="shrink-0 text-muted-foreground">File</span>
                 <span className="truncate font-mono text-[11px] text-foreground">
                   {data.source_file_path}
                 </span>
               </div>
-            )}
+            ) : null}
             {data.source_email_id && (
               <div className="flex items-center justify-between gap-3">
                 <span className="shrink-0 text-muted-foreground">Gmail ID</span>
@@ -582,7 +667,10 @@ export function OrderDetailDrawer({
           </SheetTitle>
           <SheetDescription>
             {bill
-              ? formatBillDate(bill.order_date, "EEE, MMM d, yyyy 'at' h:mm a")
+              ? formatBillDisplayDate(bill.order_date, {
+                  hasTime: bill.order_date_has_time !== false,
+                  variant: "long",
+                })
               : "Loading itemized bill breakdown…"}
           </SheetDescription>
         </SheetHeader>
