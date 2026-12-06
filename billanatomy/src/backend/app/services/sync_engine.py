@@ -31,6 +31,7 @@ from app.parsers.base import (
 from app.parsers.blinkit import _BLINKIT_ORDER_REF_PATTERNS, extract_blinkit_invoice_links
 from app.parsers.district import DistrictEmailParser, extract_district_identifiers
 from app.parsers.pdf_parser import PDFBillParser, PDFParserError, parse_pdf_bytes
+from app.parsers.uber import UberEmailParser
 from app.parsers.registry import (
     SenderClassification,
     build_gmail_sender_query,
@@ -918,7 +919,8 @@ def _is_bill_upgrade_candidate(bill: Bill | None, email_doc: ProcessedEmail) -> 
     ):
         return True
     if bill.source_service == ServiceName.UBER.value and (
-        "receipt_pdf_url" not in bill.metadata and not bill.source_pdfs
+        ("receipt_pdf_url" not in bill.metadata and not bill.source_pdfs)
+        or (bill.source_type == SourceType.EMAIL and bill.parser_version != UberEmailParser.parser_version)
     ):
         return True
     if (

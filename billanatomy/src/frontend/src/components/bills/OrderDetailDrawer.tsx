@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -240,6 +240,12 @@ export function OrderDetailDrawer({
     mutate,
   } = useBillDetail(open ? billId : null);
 
+  useEffect(() => {
+    if (open && billId) {
+      void mutate();
+    }
+  }, [open, billId, mutate]);
+
   const serviceMeta = bill ? getServiceMeta(bill.source_service) : undefined;
   const verticalMeta = bill
     ? VERTICAL_META[bill.vertical as Vertical]
@@ -329,6 +335,33 @@ export function OrderDetailDrawer({
                 #{data.order_ref}
               </span>
             )}
+            {sourcePdfs.length > 0 ? (
+              <a
+                href={getBillPdfUrl(data.id, sourcePdfs[0].sha256)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
+              >
+                <FileText className="h-3 w-3" />
+                <span>
+                  {sourcePdfs.length > 1
+                    ? `View PDF (${sourcePdfs.length})`
+                    : "View PDF"}
+                </span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+            ) : receiptPdfUrl ? (
+              <a
+                href={receiptPdfUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
+              >
+                <FileText className="h-3 w-3" />
+                <span>Download Receipt PDF</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+            ) : null}
           </div>
         </div>
 

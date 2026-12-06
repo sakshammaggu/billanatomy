@@ -38,7 +38,7 @@ export function useBillDetail(billId: string | null) {
     billId ? `${BILLS_SWR_PREFIX}-detail:${billId}` : null,
     () => fetchBillById(billId as string),
     {
-      revalidateOnFocus: false,
+      revalidateOnFocus: true,
       shouldRetryOnError: false,
     }
   );

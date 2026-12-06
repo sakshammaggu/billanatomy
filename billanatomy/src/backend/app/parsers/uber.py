@@ -48,7 +48,9 @@ _VEHICLE_TYPES: tuple[str, ...] = (
     "Uber Green",
     "Uber Black",
     "Uber Auto",
+    "Auto Saver",
     "Uber Moto",
+    "Uber Courier",
     "Uber Pool",
     "Uber XL",
     "Uber Pet",
@@ -61,6 +63,17 @@ _DURATION_RE = re.compile(
     re.IGNORECASE,
 )
 _TIMELINE_STOP_RE = re.compile(r"^\s*(?P<time>\d{1,2}:\d{2}\s*(?:AM|PM)?)\s*[\|\-–]?\s*(?P<loc>.{5,200})$", re.IGNORECASE)
+_TIMELINE_ONLY_TIME_RE = re.compile(r"^\s*\d{1,2}:\d{2}\s*(?:AM|PM)?\s*$", re.IGNORECASE)
+_UBER_PROMO_BODY_RE = re.compile(
+    r"\b(?:try\s+\d+\s+weeks?\s+for\s+free|uber\s+one\s+is\s+a\s+subscription|"
+    r"you'?re\s+missing\s+\d+%\s+back|enjoy\s+\d+%\s+back\s+as\s+uber\s+cash)\b",
+    re.IGNORECASE,
+)
+_UBER_RECEIPT_BODY_RE = re.compile(
+    r"\b(?:thanks\s+for\s+riding|thanks\s+for\s+booking|you\s+rode\s+with|download\s+pdf|"
+    r"trip\s+fare|suggested\s+fare|ticket\s+fare|base\s+fare|trip\s+id|purchase\s+id)\b",
+    re.IGNORECASE,
+)
 _DRIVER_RE = re.compile(
     r"\b(?:[Yy]ou\s+rode\s+with|[Dd]river(?:\s+[Nn]ame)?\s*[:\-])\s*([A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+){0,2})\b"
 )
@@ -96,12 +109,20 @@ def _extract_route_details(
 
     if pickup is None or drop is None:
         timeline_stops: list[str] = []
-        for line in lines:
+        for idx, line in enumerate(lines):
             stop_match = _TIMELINE_STOP_RE.match(line)
             if stop_match:
                 loc = clean_text(stop_match.group("loc"))
                 if loc and not re.search(r"^(?:₹|rs|inr|\d+\.\d+\s*km)", loc, re.IGNORECASE):
                     timeline_stops.append(loc)
+            elif _TIMELINE_ONLY_TIME_RE.match(line) and idx + 1 < len(lines):
+                next_loc = clean_text(lines[idx + 1])
+                if (
+                    len(next_loc) >= 8
+                    and not _TIMELINE_ONLY_TIME_RE.match(next_loc)
+                    and not re.search(r"^(?:₹|rs|inr|thanks\s+for|download|total|suggested|payments?)", next_loc, re.IGNORECASE)
+                ):
+                    timeline_stops.append(next_loc)
         if len(timeline_stops) >= 2:
             pickup = pickup or timeline_stops[0][:240]
             drop = drop or timeline_stops[-1][:240]
@@ -178,7 +199,7 @@ def extract_uber_financials(
                 total_candidates.append((2, amt))
             continue
 
-        if "subtotal" in low or low in {"trip fare", "ride fare", "normal fare", "fare"}:
+        if "subtotal" in low or low in {"trip fare", "ride fare", "normal fare", "suggested fare", "ticket fare", "fare"}:
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt > 0:
                 summary_fare_item = BillItem(
@@ -245,7 +266,7 @@ def extract_uber_financials(
                 tip = round_currency(tip + amt)
             continue
 
-        if any(k in low for k in ("toll", "airport", "mcd", "parking", "state tax")):
+        if any(k in low for k in ("toll", "airport", "mcd", "parking", "state tax", "insurance")):
             amt = parse_inr_or_free(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 other_charges = round_currency(other_charges + amt)
@@ -316,7 +337,7 @@ class UberEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.UBER.value
     vertical: str = Vertical.RIDES.value
-    parser_version: str = "1.1.0"
+    parser_version: str = "1.2.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for transactional Uber trip receipts while filtering promos/OTPs."""
@@ -345,6 +366,8 @@ class UberEmailParser(BaseEmailParser):
         if not lines:
             return None
         body_text = "\n".join(lines)
+        if _UBER_PROMO_BODY_RE.search(body_text) and not _UBER_RECEIPT_BODY_RE.search(body_text):
+            return None
         pairs = extract_label_value_pairs(soup, html_content)
 
         vehicle_type = _detect_vehicle_type(body_text, subject)

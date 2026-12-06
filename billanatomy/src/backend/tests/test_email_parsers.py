@@ -531,3 +531,56 @@ async def test_district_real_ramayana_html_skips_payment_rail_and_duplicate_tick
     assert bill.metadata["screen"] == "AUDI 1 IMAX"
     assert bill.metadata["seats"] == "QR - P21"
     assert bill.metadata["ticket_count"] == 1
+
+
+async def test_uber_auto_saver_suggested_fare_stacked_stops_and_promo_rejection() -> None:
+    """Uber Auto Saver suggested fare + insurance + stacked timeline stops parse FULL; promo ads return None."""
+    parser = UberEmailParser()
+    auto_saver_html = """
+    <html><body>
+      <p>Nov 30, 2026 , 3:50 PM</p>
+      <p>Thanks for riding, Saksham</p>
+      <table>
+        <tr><td>Total</td><td>₹168.68</td></tr>
+        <tr><td>Suggested fare</td><td>₹165.68</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Cash</td><td>₹168.68</td></tr>
+      </table>
+      <p>Auto Saver</p>
+      <p>8.37 kilometres, 27 minutes</p>
+      <p>3:52 PM</p>
+      <p>43, Bairasandra Main Rd, Bengaluru 560093</p>
+      <p>4:19 PM</p>
+      <p>Shop No 656, ITPL Main Rd, Bengaluru 560037</p>
+    </body></html>
+    """
+    bill = await parser.parse(
+        auto_saver_html,
+        "Your Monday afternoon trip with Uber",
+        datetime(2026, 11, 30, 10, 50, tzinfo=timezone.utc),
+    )
+    assert bill is not None
+    assert bill.merchant_name == "Auto Saver"
+    assert bill.detail_level == DetailLevel.FULL
+    assert len(bill.items) == 1
+    assert bill.items[0].name == "Auto Saver Fare"
+    assert bill.items[0].line_total == 165.68
+    assert bill.charges.other_charges == 3.0
+    assert bill.total_paid == 168.68
+    assert bill.metadata["pickup"] == "43, Bairasandra Main Rd, Bengaluru 560093"
+    assert bill.metadata["drop"] == "Shop No 656, ITPL Main Rd, Bengaluru 560037"
+
+    promo_html = """
+    <html><body>
+      <p>Enjoy 5% back as Uber cash on every ride</p>
+      <p>Link Amazon Pay Balance. Credits issued in Uber Cash are limited to INR 100 per day.</p>
+    </body></html>
+    """
+    assert (
+        await parser.parse(
+            promo_html,
+            "You're missing 5% back on every ride.",
+            datetime(2026, 10, 17, 12, 10, tzinfo=timezone.utc),
+        )
+        is None
+    )
