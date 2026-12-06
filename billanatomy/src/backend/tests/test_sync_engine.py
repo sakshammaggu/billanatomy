@@ -190,6 +190,7 @@ def _make_message(
     pdf_attachment_id: str | None = None,
     snippet: str = "Order summary snippet",
     history_id: str = "1001",
+    received_at: str = "Tue, 01 Dec 2026 14:00:00 +0000",
 ) -> dict[str, Any]:
     parts: list[dict[str, Any]] = []
     if text:
@@ -234,7 +235,7 @@ def _make_message(
             "headers": [
                 {"name": "From", "value": sender},
                 {"name": "Subject", "value": subject},
-                {"name": "Date", "value": "Tue, 01 Dec 2026 14:00:00 +0000"},
+                {"name": "Date", "value": received_at},
             ],
             "parts": parts,
         },
@@ -1661,3 +1662,234 @@ async def test_sync_prefers_order_id_over_higher_pre_coupon_order_invoice_and_st
         "Zomato_BLR_Brewing_Co_Platform_Fee_Invoice_8905928892.pdf",
     ]
     assert await StoredPDF.count() == 3
+
+
+async def test_sync_bundles_three_district_emails_and_resolves_uber_download_pdf_link(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """District's 3 simultaneous emails merge into one FULL bill with 2 stored PDFs, and Uber captures Download PDF link."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    dist_summary_pdf = make_text_pdf(
+        [
+            "Order Summary and Receipt",
+            "ORDER ID 10000088485596",
+            "Ramayana (U · Hindi · IMAX 3D)",
+            "Movie Ticket    ₹1500.00",
+            "Booking Fee    ₹88.50",
+            "Total    ₹1588.50",
+            "Includes Tax    ₹13.50",
+            "feedback@district.in",
+        ]
+    )
+    dist_charges_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "ORBGEN TECHNOLOGIES PRIVATE LIMITED",
+            "Order ID: 10000088485596",
+            "Booking ID: TUAUDVV",
+            "Cinema Name & Address: PVR Nexus, Bengaluru",
+            "Booking Charge    ₹75.00",
+            "IGST @18%    ₹13.50",
+            "Grand Total    ₹88.50",
+        ]
+    )
+
+    ticket_html = """
+    <html><body>
+      <p>Order ID : 10000088485596</p>
+      <p>Ramayana</p><p>(U) | Hindi | IMAX 3D</p>
+      <table>
+        <tr><td>Booking ID</td><td>TUAUDVV</td></tr>
+        <tr><td>Date &amp; Time</td><td>Sunday, 15 November 2026 | 6:25 PM</td></tr>
+        <tr><td>Theatre</td><td>PVR Nexus, Bengaluru</td></tr>
+        <tr><td>Screen</td><td>AUDI 1 IMAX</td></tr>
+        <tr><td>Seats</td><td>QR - P21</td></tr>
+      </table>
+      <table><tr><td>Tickets</td><td>₹1500</td></tr></table>
+      <table><tr><td>1 x Classic tickets @ ₹1500 each</td><td>₹1500</td></tr></table>
+      <table><tr><td>Taxes &amp; Fees</td><td>₹88.50</td></tr></table>
+      <table><tr><td>Total Amount Paid</td><td>₹1588.50</td></tr></table>
+      <table><tr><td colspan="2">Payment</td></tr><tr><td>Samsung Pay UPI</td><td>₹1588.50</td></tr></table>
+    </body></html>
+    """
+
+    # Seed legacy partial/needs-check District ticket bill + 2 previously SKIPPED companion emails
+    legacy_dist = await Bill(
+        source_service="district",
+        vertical="events",
+        order_ref="TUAUDVV",
+        merchant_name="Ramayana is confirmed",
+        order_date=datetime(2026, 11, 9, 20, 32, tzinfo=timezone.utc),
+        total_paid=1588.5,
+        detail_level=DetailLevel.PARSED_NEEDS_CHECK,
+        source_type=SourceType.EMAIL,
+        source_email_id="msg-dist-ticket",
+        parser_version="1.1.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-dist-ticket",
+        sender="District <noreply@district.in>",
+        subject="It’s Showtime! Your movie ticket for Ramayana is confirmed",
+        received_at=datetime(2026, 11, 9, 20, 32, 31, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="district",
+        bill_id=str(legacy_dist.id),
+        raw_html=ticket_html,
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-dist-summary",
+        sender="District <noreply@district.in>",
+        subject="Bill summary for your movie booking",
+        received_at=datetime(2026, 11, 9, 20, 32, 30, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected="district",
+        has_pdf_attachment=True,
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-dist-invoice",
+        sender="District <noreply@district.in>",
+        subject="Invoice for your movie booking",
+        received_at=datetime(2026, 11, 9, 20, 32, 28, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected="district",
+        has_pdf_attachment=True,
+    ).insert()
+
+    uber_html = """
+    <html><body>
+      <h2>Total ₹168.68</h2>
+      <p>Uber Auto</p>
+      <p>Pickup: Indiranagar</p>
+      <p>Drop: Koramangala</p>
+      <table>
+        <tr><td>Download the receipt in a PDF format</td><td><a href="https://click.uber.com/f/a/receipt-btn"></a><span>Download PDF</span></td></tr>
+      </table>
+    </body></html>
+    """
+    from app.services import uber_receipt as uber_receipt_mod
+
+    _orig_uber_resolve = uber_receipt_mod.resolve_uber_receipt_pdf
+    direct_uber_pdf_url = "https://riders.uber.com/trips/b203d691-d41b-4311-b5df-f31bb77ad8f9/receipt?contentType=PDF"
+
+    def _uber_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://click.uber.com/f/a/receipt-btn":
+            return httpx.Response(302, headers={"Location": direct_uber_pdf_url})
+        if url == direct_uber_pdf_url:
+            return httpx.Response(
+                302,
+                headers={"Location": f"https://auth.uber.com/v2/?next_url={direct_uber_pdf_url}"},
+            )
+        return httpx.Response(403)
+
+    async def _patched_uber_resolve(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_uber_transport)) as http:
+            return await _orig_uber_resolve(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=http,
+                resolve_dns=False,
+            )
+
+    monkeypatch.setattr(sync_engine, "resolve_uber_receipt_pdf", _patched_uber_resolve)
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9950",
+        initial_ids=[
+            "msg-dist-ticket",
+            "msg-dist-summary",
+            "msg-dist-invoice",
+            "msg-uber-link",
+        ],
+        messages={
+            "msg-dist-ticket": _make_message(
+                "msg-dist-ticket",
+                sender="District <noreply@district.in>",
+                subject="It’s Showtime! Your movie ticket for Ramayana is confirmed",
+                received_at="Mon, 09 Nov 2026 20:32:31 +0000",
+                html=ticket_html,
+            ),
+            "msg-dist-summary": _make_message(
+                "msg-dist-summary",
+                sender="District <noreply@district.in>",
+                subject="Bill summary for your movie booking",
+                received_at="Mon, 09 Nov 2026 20:32:30 +0000",
+                html="<html><body>Please find the order bill summary attached.</body></html>",
+                pdf_filename="bill-summary-10000088485596.pdf",
+                pdf_attachment_id="att-dist-sum",
+            ),
+            "msg-dist-invoice": _make_message(
+                "msg-dist-invoice",
+                sender="District <noreply@district.in>",
+                subject="Invoice for your movie booking",
+                received_at="Mon, 09 Nov 2026 20:32:28 +0000",
+                html="<html><body>Please find your invoice(s) attached.</body></html>",
+                pdf_filename="Charges Invoice - Order 10000088485596 - Ticketnew.pdf",
+                pdf_attachment_id="att-dist-chg",
+            ),
+            "msg-uber-link": _make_message(
+                "msg-uber-link",
+                sender="Uber Receipts <noreply@uber.com>",
+                subject="Your Monday afternoon trip with Uber",
+                received_at="Mon, 30 Nov 2026 10:50:09 +0000",
+                html=uber_html,
+            ),
+        },
+        attachments={
+            ("msg-dist-summary", "att-dist-sum"): dist_summary_pdf,
+            ("msg-dist-invoice", "att-dist-chg"): dist_charges_pdf,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "upgrade_incomplete": True, "max_results": 20},
+    )
+    assert resp.status_code == 200
+
+    # Strictly ONE unified District bill (no duplicate Rs.88.50 bill!)
+    dist_bills = await Bill.find({"source_service": "district"}).to_list()
+    assert len(dist_bills) == 1
+    dbill = dist_bills[0]
+    assert dbill.merchant_name == "Ramayana"
+    assert dbill.order_ref == "TUAUDVV"
+    assert dbill.detail_level == DetailLevel.FULL
+    assert dbill.total_paid == 1588.5
+    assert [i.name for i in dbill.items] == ["Classic tickets @ ₹1500 each"]
+    assert dbill.charges.convenience_fee == 75.0
+    assert dbill.charges.taxes == 13.5
+    assert dbill.metadata.get("district_order_id") == "10000088485596"
+    assert dbill.metadata.get("venue") == "PVR Nexus, Bengaluru"
+    assert dbill.metadata.get("screen") == "AUDI 1 IMAX"
+    assert dbill.metadata.get("seats") == "QR - P21"
+    assert len(dbill.source_pdfs) == 2
+    assert {p.filename for p in dbill.source_pdfs} == {
+        "District_Ramayana_Bill_Summary_TUAUDVV.pdf",
+        "District_Ramayana_Charges_Invoice_TUAUDVV.pdf",
+    }
+
+    # All 3 companion District emails are PROCESSED and linked to the same unified bill
+    for mid in ("msg-dist-ticket", "msg-dist-summary", "msg-dist-invoice"):
+        pe = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == mid)
+        assert pe is not None
+        assert pe.status == ProcessedEmailStatus.PROCESSED
+        assert pe.bill_id == str(dbill.id)
+
+    # Uber bill captures the resolved direct riders.uber.com PDF link cleanly
+    ubill = await Bill.find_one({"source_service": "uber"})
+    assert ubill is not None
+    assert ubill.metadata.get("receipt_pdf_url") == direct_uber_pdf_url
+    assert ubill.metadata.get("receipt_pdf_requires_auth") is True

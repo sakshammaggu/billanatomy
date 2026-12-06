@@ -42,6 +42,7 @@ from app.parsers.district import (
     _DISTRICT_BOOKING_REF_PATTERNS,
     _extract_event_details,
     categorize_district_items,
+    extract_district_identifiers,
     extract_district_labeled_items,
 )
 from app.parsers.uber import (
@@ -141,7 +142,8 @@ _DATE_OR_CODE_LINE_RE = re.compile(
 
 # Service disambiguation patterns (Wave 1 active services)
 _DISTRICT_CONTEXT_RE = re.compile(
-    r"\b(?:district\.in|district\s+by\s+zomato|zomato\s+entertainment|district\s+(?:events?|movies?|dining))\b",
+    r"\b(?:district\.in|district\s+by\s+zomato|zomato\s+entertainment|district\s+(?:events?|movies?|dining)|"
+    r"orbgen\s+technologies|ticketnew(?:\.com)?)\b",
     re.IGNORECASE,
 )
 _DISTRICT_WORD_RE = re.compile(r"\bdistrict\b", re.IGNORECASE)
@@ -465,7 +467,9 @@ def identify_service_from_pdf(
         scores[ServiceName.DISTRICT.value] += 6
     if _DISTRICT_WORD_RE.search(normalized) and _DISTRICT_EVENT_CLUES_RE.search(normalized):
         scores[ServiceName.DISTRICT.value] += 4
-    if "district" in fname:
+    if re.search(r"\bmovie\s+theatre\b|\bmovie\s*&\s*showtime\b|\bbooking\s+charge\b", normalized, re.IGNORECASE):
+        scores[ServiceName.DISTRICT.value] += 4
+    if any(k in fname for k in ("district", "ticketnew", "bill-summary", "bill_summary")):
         scores[ServiceName.DISTRICT.value] += 2
 
     # Blinkit (check before Zomato because Blinkit is a Zomato group entity)
@@ -668,6 +672,7 @@ class _SignalAccumulator:
         self.seen_pairs: set[tuple[str, str]] = set()
         self.seen_label_amounts: set[tuple[str, float]] = set()
         self.table_row_signatures: set[str] = set()
+        self.structured_line_signatures: set[str] = set()
         self.total_track: list[tuple[str, int, float, str | None]] = []
         self.taxable_track: list[tuple[str, int, float, str | None]] = []
 
@@ -777,12 +782,16 @@ def _extract_table_signals(
                     )
                     else non_empty[-1]
                 )
-                acc.add_pair(
-                    label_cell,
-                    amt_cell,
-                    from_structured=True,
-                    allow_duplicate_structured=(col_map is not None),
-                )
+                # Skip merged multi-row summary cells (e.g. "Booking Charge / SubTotal / IGST" + "₹75 ₹75 ₹13.50");
+                # layout signals already extract each clean individual row without conflating totals.
+                currency_hits = re.findall(r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?", amt_cell, re.IGNORECASE)
+                if len(currency_hits) < 2:
+                    acc.add_pair(
+                        label_cell,
+                        amt_cell,
+                        from_structured=True,
+                        allow_duplicate_structured=(col_map is not None),
+                    )
                 continue
 
             if col_map is not None and col_map.name_idx < len(row):
@@ -883,6 +892,7 @@ def _extract_layout_signals(
         cols = [clean_text(c) for c in _MULTI_SPACE_SPLIT_RE.split(raw_line.strip()) if clean_text(c)]
         if len(cols) < 2:
             continue
+        acc.structured_line_signatures.add(sig)
 
         if all(":" in c for c in cols):
             _extract_colon_segments(
@@ -989,6 +999,12 @@ def _extract_layout_signals(
                 acc.append_item(clean_name, qty_pref, amt, None)
 
 
+_TEXT_ITEM_NAME_QTY_AMT_RE = re.compile(
+    r"^\s*(?P<name>[A-Za-z][^₹\n]{1,90}?)\s+(?P<qty>\d{1,2})\s+(?P<amt>(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?(?:\s*/-)?)\s*$",
+    re.IGNORECASE,
+)
+
+
 def _extract_plain_text_signals(
     content: ExtractedPDFContent,
     *,
@@ -1002,7 +1018,7 @@ def _extract_plain_text_signals(
     for idx, cleaned_line in enumerate(non_empty_lines):
         if len(cleaned_line) > 180:
             continue
-        if cleaned_line.lower() in acc.table_row_signatures:
+        if cleaned_line.lower() in acc.table_row_signatures or cleaned_line.lower() in acc.structured_line_signatures:
             continue
 
         spaced = _SPACED_CURRENCY_PAIR_RE.match(cleaned_line)
@@ -1036,6 +1052,13 @@ def _extract_plain_text_signals(
             continue
 
         if has_summary_ctx:
+            name_qty_match = _TEXT_ITEM_NAME_QTY_AMT_RE.match(cleaned_line)
+            if name_qty_match:
+                name_part = clean_text(name_qty_match.group("name"))
+                amt = parse_inr_amount(name_qty_match.group("amt"))
+                if amt is not None and amt >= 0.0 and not _is_non_item_label(name_part):
+                    acc.append_item(name_part, int(name_qty_match.group("qty")), amt, None)
+                continue
             plain_match = _TEXT_ITEM_PLAIN_RE.match(cleaned_line)
             if plain_match:
                 name_part = clean_text(plain_match.group("name"))
@@ -1270,7 +1293,7 @@ class PDFBillParser(BaseEmailParser):
 
     service_name: str = ServiceName.OTHER.value
     vertical: str = Vertical.OTHER.value
-    parser_version: str = "1.1.0"
+    parser_version: str = "1.2.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Accept PDF payloads generically when invoked directly."""
@@ -1471,7 +1494,14 @@ class PDFBillParser(BaseEmailParser):
             if not items and financials.total_paid == 0.0:
                 return None
             merchant_name = details["event_name"] or details["venue"] or "District Booking"
-            order_ref = extract_order_ref(body_text, _DISTRICT_BOOKING_REF_PATTERNS)
+            district_order_id, booking_id = extract_district_identifiers(
+                body_text, title_hint, (safe_filename,)
+            )
+            order_ref = (
+                booking_id
+                or extract_order_ref(body_text, _DISTRICT_BOOKING_REF_PATTERNS)
+                or district_order_id
+            )
             order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
                 fallback=received_at,
@@ -1480,10 +1510,20 @@ class PDFBillParser(BaseEmailParser):
             ticket_count = sum(
                 item.quantity for item in items if item.category != "food_and_beverage"
             )
+            is_partial_charges = bool(
+                not items
+                and (
+                    "charges invoice" in safe_filename.lower()
+                    or "ticketnew" in safe_filename.lower()
+                    or financials.charges.convenience_fee > 0
+                )
+            )
             metadata = {
                 **base_pdf_meta,
                 "order_date_has_time": has_order_time,
-                "booking_id": order_ref,
+                "booking_id": booking_id or order_ref,
+                "district_order_id": district_order_id,
+                "is_partial_charges_invoice": is_partial_charges or None,
                 "event_name": details["event_name"],
                 "venue": details["venue"],
                 "event_type": event_type,

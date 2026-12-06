@@ -69,6 +69,15 @@ def classify_pdf_role(
         return "Trip Receipt PDF", "Trip_Receipt"
 
     if svc == "district":
+        if (
+            "bill-summary" in low
+            or "bill_summary" in low
+            or "order summary" in low
+            or ("summary" in low and "invoice" not in low)
+        ):
+            return "Booking Bill Summary", "Bill_Summary"
+        if "charges" in low or "ticketnew" in low or "invoice" in low:
+            return "Booking Charges Invoice", "Charges_Invoice"
         return "Booking Invoice PDF", "Booking_Invoice"
 
     return "PDF Invoice", "Invoice"

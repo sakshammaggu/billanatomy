@@ -155,7 +155,9 @@ NON_ITEM_LABEL_RE = re.compile(
     r"tax(?:es)?|tip|donation|feeding\s*india|promo(?:tion)?|coupon|discount|"
     r"cashback|you\s*saved|savings|credits|wallet|uber\s*cash|zomato\s*(?:pay|gold|pro|credits)|"
     r"round(?:ing|\s*off)|order\s*(?:id|no|number|date|time)|invoice\s*(?:id|no|number|date)|"
-    r"booking\s*(?:id|no)|trip\s*(?:id|no)|gstin|fssai|(?:hsn|sac)\s*(?:code|no\.?|number|:)|^(?:hsn|sac)$|"
+    r"booking\s*(?:id|no|charge)|trip\s*(?:id|no)|transaction\s*id|payment\s*(?:details?|method|mode|status)|"
+    r"(?:samsung|google|amazon)\s*pay(?:\s+upi)?|\bgpay\b|\bphonepe\b|\bpaytm\b|\bbhim\s+upi\b|\bupi\b|"
+    r"\b(?:credit|debit)\s+card\b|net\s*banking|gstin|fssai|(?:hsn|sac)\s*(?:code|no\.?|number|:)|^(?:hsn|sac)$|"
     r"delivered\s*(?:to|at|from)|ordered\s*(?:from|on|at)|bill\s*to|ship\s*to|customer|phone|mobile|address"
     r")\b)",
     re.IGNORECASE,
@@ -616,7 +618,7 @@ def extract_order_ref(
         if not match:
             continue
         ref = match.group(1).strip(" .,:;#-")
-        if ref and len(ref) >= 3 and ref.lower() not in {"id", "no", "number", "date", "total"}:
+        if ref and len(ref) >= 3 and ref.lower() not in {"id", "no", "number", "date", "total", "ticketing", "platform", "summary", "invoice", "receipt", "details", "confirmed"}:
             return ref
     return None
 
@@ -899,7 +901,7 @@ _COUPON_CODE_RE = re.compile(
 )
 _COUPON_STOPWORDS = frozenset({"INR", "FREE", "PROMO", "COUPON", "DISCOUNT", "CODE", "OFF", "APPLIED", "GST"})
 _SAVINGS_CALLOUT_RE = re.compile(r"\b(?:you\s+saved|total\s+savings|mrp\s+savings|savings\s+on)\b", re.IGNORECASE)
-_INCLUSIVE_TAX_RE = re.compile(r"\b(?:incl\.?|inclusive|included\s+in|tax\s+breakup|gst\s+breakup|gst\s+summary)\b", re.IGNORECASE)
+_INCLUSIVE_TAX_RE = re.compile(r"\b(?:incl\.?|inclusive|included\s+in|includes(?:\s+tax)?|tax\s+breakup|gst\s+breakup|gst\s+summary)\b", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -1064,7 +1066,7 @@ def extract_retail_financials(
         # Taxes (check inclusive breakup markers vs additive charges, without catching fee-inclusive rows)
         is_fee_inclusive_label = any(
             fee in low
-            for fee in ("convenience", "delivery", "platform", "handling", "packaging", "booking fee", "small cart", "surge", "shipping")
+            for fee in ("convenience", "delivery", "platform", "handling", "packaging", "booking fee", "booking charge", "small cart", "surge", "shipping")
         ) and _INCLUSIVE_TAX_RE.search(low)
         if not is_fee_inclusive_label and any(
             k in low for k in ("cgst", "sgst", "igst", "utgst", "vat", "gst", "tax")
@@ -1152,7 +1154,7 @@ def extract_retail_financials(
                 surge_fee = round_currency(surge_fee + amt)
             continue
 
-        if any(k in low for k in ("convenience", "booking fee", "internet handling")):
+        if any(k in low for k in ("convenience", "booking fee", "booking charge", "internet handling")):
             amt = parse_inr_or_free(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 convenience_fee = round_currency(convenience_fee + amt)

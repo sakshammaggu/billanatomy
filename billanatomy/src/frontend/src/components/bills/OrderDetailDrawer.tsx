@@ -86,9 +86,11 @@ const METADATA_DISPLAY_LABELS: Record<string, string> = {
   venue: "Venue",
   event_name: "Event",
   event_type: "Event type",
+  event_date: "Showtime",
   seats: "Seats",
   screen: "Screen",
   ticket_count: "Tickets",
+  district_order_id: "Booking Order ID",
   restaurant_address: "Outlet address",
   invoice_source: "Invoice capture",
 };
@@ -283,6 +285,16 @@ export function OrderDetailDrawer({
       typeof data.metadata?.invoice_link_url === "string"
         ? data.metadata.invoice_link_url
         : null;
+    const receiptPdfUrl =
+      typeof data.metadata?.receipt_pdf_url === "string"
+        ? data.metadata.receipt_pdf_url
+        : null;
+    const receiptPdfEmailUrl =
+      typeof data.metadata?.receipt_pdf_email_url === "string"
+        ? data.metadata.receipt_pdf_email_url
+        : null;
+    const receiptPdfRequiresAuth =
+      data.metadata?.receipt_pdf_requires_auth === true;
     const sourcePdfs = data.source_pdfs ?? [];
     const fallbackPdfSha =
       typeof data.metadata?.pdf_sha256 === "string" &&
@@ -585,12 +597,58 @@ export function OrderDetailDrawer({
                 </span>
               </div>
             ) : null}
+            {sourcePdfs.length === 0 && receiptPdfUrl && (
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Receipt PDF Link</span>
+                  {receiptPdfEmailUrl && receiptPdfEmailUrl !== receiptPdfUrl && (
+                    <a
+                      href={receiptPdfEmailUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-primary hover:underline"
+                    >
+                      <span>Email button</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  )}
+                </div>
+                <a
+                  href={receiptPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 transition-colors hover:border-primary/40 hover:bg-muted/60"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-primary" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-mono text-[11px] font-medium text-primary hover:underline">
+                        Download Trip Receipt PDF
+                      </p>
+                      <p className="text-[10px] text-muted-foreground">
+                        {receiptPdfRequiresAuth
+                          ? "Sign in to Uber in browser to view/download PDF"
+                          : "Direct Uber PDF link"}
+                      </p>
+                    </div>
+                  </div>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                </a>
+              </div>
+            )}
             {data.source_email_id && (
               <div className="flex items-center justify-between gap-3">
                 <span className="shrink-0 text-muted-foreground">Gmail ID</span>
-                <span className="truncate font-mono text-[11px] text-foreground">
-                  {data.source_email_id}
-                </span>
+                <a
+                  href={`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(data.source_email_id)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open source email in Gmail"
+                  className="inline-flex items-center gap-1 truncate font-mono text-[11px] text-foreground hover:text-primary hover:underline"
+                >
+                  <span className="truncate">{data.source_email_id}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
+                </a>
               </div>
             )}
             {metaEntries.map(([key, value]) => (
@@ -603,7 +661,7 @@ export function OrderDetailDrawer({
                 </span>
               </div>
             ))}
-            {invoiceLinkUrl && (
+            {invoiceLinkUrl && invoiceLinkUrl !== receiptPdfUrl && (
               <div className="flex items-center justify-between gap-3 pt-1">
                 <span className="shrink-0 text-muted-foreground">
                   Invoice link

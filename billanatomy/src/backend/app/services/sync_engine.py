@@ -20,6 +20,7 @@ from app.models.common import ensure_utc, utc_now
 from app.models.enums import DetailLevel, ProcessedEmailStatus, ServiceName, SourceType, SyncStatus
 from app.models.oauth import OAuthCredential
 from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
+from app.models.stored_pdf import StoredPDF
 from app.models.sync_state import SyncState
 from app.parsers.base import (
     BaseEmailParser,
@@ -28,6 +29,7 @@ from app.parsers.base import (
     round_currency,
 )
 from app.parsers.blinkit import _BLINKIT_ORDER_REF_PATTERNS, extract_blinkit_invoice_links
+from app.parsers.district import DistrictEmailParser, extract_district_identifiers
 from app.parsers.pdf_parser import PDFBillParser, PDFParserError, parse_pdf_bytes
 from app.parsers.registry import (
     SenderClassification,
@@ -46,10 +48,21 @@ from app.schemas.sync import (
     SyncTriggerResponse,
 )
 from app.services.bill_service import (
+    apply_bill_upgrade,
     parse_object_id,
     persist_parsed_bill,
+    resolve_canonical_merchant,
+    should_upgrade_existing_bill,
 )
 from app.services.blinkit_invoice import fetch_blinkit_invoice_pdf_from_email
+from app.services.district_bundle import (
+    build_merged_district_bill,
+    find_district_bundle_siblings,
+    find_existing_district_bundle_bill,
+    gather_district_bundle_pdfs,
+    link_district_siblings_to_bill,
+)
+from app.services.uber_receipt import UberReceiptResolution, resolve_uber_receipt_pdf
 from app.services.gmail import (
     GMAIL_SYNC_SOURCE,
     GOOGLE_GMAIL_PROVIDER,
@@ -528,6 +541,67 @@ async def _try_parse_blinkit_linked_pdf(
     )
 
 
+def _build_pdf_storage_candidates(
+    parsed_bill: Bill,
+    *,
+    pdf_attachments: list[ExtractedAttachment],
+    linked_outcome: _LinkedBlinkitPDFOutcome | None = None,
+    uber_res: UberReceiptResolution | None = None,
+    max_pdf_bytes: int,
+) -> list[PDFStorageCandidate]:
+    """Collect valid %PDF attachment/link binary payloads for MongoDB StoredPDF persistence."""
+    primary_sha = extract_sha256_from_raw_ref(parsed_bill.raw_content_ref) or (
+        str(parsed_bill.metadata.get("pdf_sha256") or "").strip().lower() or None
+    )
+    candidates: list[PDFStorageCandidate] = []
+    for att in pdf_attachments:
+        if (
+            att.data
+            and att.data.lstrip().startswith(b"%PDF")
+            and len(att.data) <= max_pdf_bytes
+        ):
+            sha = (att.sha256 or hashlib.sha256(att.data).hexdigest()).strip().lower()
+            candidates.append(
+                PDFStorageCandidate(
+                    original_filename=att.filename,
+                    pdf_bytes=att.data,
+                    sha256=sha,
+                    size_bytes=len(att.data),
+                    source_kind="attachment",
+                    is_primary=bool(primary_sha and sha == primary_sha),
+                )
+            )
+    if linked_outcome is not None and linked_outcome.pdf_bytes and linked_outcome.sha256:
+        linked_sha = linked_outcome.sha256.strip().lower()
+        if len(linked_outcome.pdf_bytes) <= max_pdf_bytes:
+            candidates.append(
+                PDFStorageCandidate(
+                    original_filename=linked_outcome.filename,
+                    pdf_bytes=linked_outcome.pdf_bytes,
+                    sha256=linked_sha,
+                    size_bytes=len(linked_outcome.pdf_bytes),
+                    source_kind="email_link",
+                    source_url=linked_outcome.source_url,
+                    is_primary=bool(primary_sha and linked_sha == primary_sha),
+                )
+            )
+    if uber_res is not None and uber_res.pdf_bytes and uber_res.sha256:
+        uber_sha = uber_res.sha256.strip().lower()
+        if len(uber_res.pdf_bytes) <= max_pdf_bytes:
+            candidates.append(
+                PDFStorageCandidate(
+                    original_filename=uber_res.filename,
+                    pdf_bytes=uber_res.pdf_bytes,
+                    sha256=uber_sha,
+                    size_bytes=len(uber_res.pdf_bytes),
+                    source_kind="email_link",
+                    source_url=uber_res.direct_pdf_url or uber_res.email_button_url,
+                    is_primary=bool(primary_sha and uber_sha == primary_sha),
+                )
+            )
+    return candidates
+
+
 async def _try_parse_email_to_bill(
     *,
     service_slug: str,
@@ -539,6 +613,8 @@ async def _try_parse_email_to_bill(
     gmail_message_id: str,
     attachments: list[ExtractedAttachment] | None = None,
     settings: Settings | None = None,
+    gmail_client: Resource | None = None,
+    download_pdfs: bool = True,
 ) -> _ParseEmailBillResult:
     """Parse PDF attachments, Blinkit invoice links, and/or email body into a structured Bill."""
     if is_non_receipt_subject(subject):
@@ -572,6 +648,95 @@ async def _try_parse_email_to_bill(
             status=ProcessedEmailStatus.SKIPPED,
             error=f"Message did not match parser receipt rules for '{service_slug}'.",
         )
+
+    max_pdf_bytes = settings.pdf_max_upload_bytes if settings is not None else 15 * 1024 * 1024
+
+    # District sends 3 correlated emails at the same date & time (ticket mail + bill summary PDF + charges invoice PDF).
+    if service_slug == ServiceName.DISTRICT.value:
+        cur_order_id, cur_booking_id = extract_district_identifiers(
+            text_content or html_content or "",
+            subject,
+            [a.filename for a in (attachments or []) if a.filename],
+        )
+        siblings = await find_district_bundle_siblings(
+            gmail_message_id=gmail_message_id,
+            received_at=received_at,
+            district_order_id=cur_order_id,
+            booking_id=cur_booking_id,
+        )
+        if siblings:
+            bundle_pdfs = await gather_district_bundle_pdfs(
+                siblings,
+                list(attachments or []),
+                gmail_client=gmail_client,
+                settings=settings,
+                download_pdfs=download_pdfs,
+            )
+            merged_bill, canonical_msg_id, bundle_err = await build_merged_district_bill(
+                gmail_message_id=gmail_message_id,
+                sender=sender,
+                subject=subject,
+                received_at=received_at,
+                html_content=html_content,
+                text_content=text_content,
+                siblings=siblings,
+                bundle_pdfs=bundle_pdfs,
+            )
+            if merged_bill is not None:
+                storage_candidates = _build_pdf_storage_candidates(
+                    merged_bill,
+                    pdf_attachments=bundle_pdfs,
+                    max_pdf_bytes=max_pdf_bytes,
+                )
+                if storage_candidates:
+                    await persist_bill_source_pdfs(merged_bill, storage_candidates)
+
+                existing_bundle_bill = await find_existing_district_bundle_bill(
+                    current_msg_id=gmail_message_id,
+                    siblings=siblings,
+                    master_bill=merged_bill,
+                )
+                if existing_bundle_bill is not None:
+                    created = False
+                    upgraded = False
+                    needs_bundle_refresh = (
+                        should_upgrade_existing_bill(existing_bundle_bill, merged_bill)
+                        or (
+                            not existing_bundle_bill.is_reviewed
+                            and (
+                                len(merged_bill.source_pdfs) != len(existing_bundle_bill.source_pdfs)
+                                or existing_bundle_bill.metadata.get("district_order_id") != merged_bill.metadata.get("district_order_id")
+                            )
+                        )
+                    )
+                    if needs_bundle_refresh:
+                        if merged_bill.canonical_merchant is None:
+                            merged_bill.canonical_merchant = await resolve_canonical_merchant(
+                                merged_bill.source_service,
+                                merged_bill.merchant_name,
+                            )
+                        apply_bill_upgrade(existing_bundle_bill, merged_bill)
+                        await existing_bundle_bill.save()
+                        upgraded = True
+                    saved_bill = existing_bundle_bill
+                else:
+                    saved_bill, created, upgraded = await persist_parsed_bill(
+                        merged_bill,
+                        gmail_message_id=canonical_msg_id or gmail_message_id,
+                    )
+
+                await link_district_siblings_to_bill(siblings, bill_id=str(saved_bill.id))
+                return _ParseEmailBillResult(
+                    status=ProcessedEmailStatus.PROCESSED,
+                    bill_id=str(saved_bill.id),
+                    bill_created=created,
+                    bill_upgraded=upgraded,
+                )
+            if bundle_err and not html_content and not text_content:
+                return _ParseEmailBillResult(
+                    status=ProcessedEmailStatus.FAILED,
+                    error=bundle_err,
+                )
 
     pdf_bill: Bill | None = None
     pdf_error: str | None = None
@@ -608,6 +773,37 @@ async def _try_parse_email_to_bill(
         fetched_pdf_sha256 = linked_outcome.sha256
         if linked_outcome.bill is not None:
             pdf_bill = _select_preferred_bill(pdf_bill=linked_outcome.bill, html_bill=pdf_bill)
+
+    uber_res: UberReceiptResolution | None = None
+    if (
+        service_slug == ServiceName.UBER.value
+        and html_allowed
+        and pdf_bill is None
+        and bool(html_content or text_content)
+    ):
+        uber_res = await resolve_uber_receipt_pdf(
+            html_content,
+            text_content,
+            settings=settings,
+        )
+        if uber_res is not None:
+            invoice_link_url = uber_res.direct_pdf_url or uber_res.email_button_url
+            fetched_pdf_sha256 = uber_res.sha256
+            if uber_res.pdf_bytes and _is_pdf_parser_available():
+                try:
+                    uber_pdf_parsed = await parse_pdf_bytes(
+                        uber_res.pdf_bytes,
+                        filename=uber_res.filename or "uber_trip_receipt.pdf",
+                        received_at=received_at,
+                        service_hint=ServiceName.UBER.value,
+                        force_service=True,
+                        source_email_id=gmail_message_id,
+                        raise_on_empty_bill=False,
+                    )
+                    if uber_pdf_parsed.bill is not None:
+                        pdf_bill = uber_pdf_parsed.bill
+                except PDFParserError as exc:
+                    logger.debug("Uber PDF URL downloaded non-parseable PDF: %s", exc)
 
     html_bill: Bill | None = None
     body_to_parse = html_content or text_content
@@ -667,42 +863,20 @@ async def _try_parse_email_to_bill(
             parsed_bill.total_paid,
         )
 
-    max_pdf_bytes = settings.pdf_max_upload_bytes if settings is not None else 15 * 1024 * 1024
-    primary_sha = extract_sha256_from_raw_ref(parsed_bill.raw_content_ref) or (
-        str(parsed_bill.metadata.get("pdf_sha256") or "").strip().lower() or None
+    if uber_res is not None:
+        resolved_url = uber_res.direct_pdf_url or uber_res.email_button_url
+        parsed_bill.metadata["receipt_pdf_url"] = resolved_url
+        if uber_res.email_button_url and uber_res.email_button_url != resolved_url:
+            parsed_bill.metadata["receipt_pdf_email_url"] = uber_res.email_button_url
+        parsed_bill.metadata["receipt_pdf_requires_auth"] = uber_res.requires_auth
+
+    storage_candidates = _build_pdf_storage_candidates(
+        parsed_bill,
+        pdf_attachments=pdf_attachments,
+        linked_outcome=linked_outcome,
+        uber_res=uber_res,
+        max_pdf_bytes=max_pdf_bytes,
     )
-    storage_candidates: list[PDFStorageCandidate] = []
-    for att in pdf_attachments:
-        if (
-            att.data
-            and att.data.lstrip().startswith(b"%PDF")
-            and len(att.data) <= max_pdf_bytes
-        ):
-            sha = (att.sha256 or hashlib.sha256(att.data).hexdigest()).strip().lower()
-            storage_candidates.append(
-                PDFStorageCandidate(
-                    original_filename=att.filename,
-                    pdf_bytes=att.data,
-                    sha256=sha,
-                    size_bytes=len(att.data),
-                    source_kind="attachment",
-                    is_primary=bool(primary_sha and sha == primary_sha),
-                )
-            )
-    if linked_outcome is not None and linked_outcome.pdf_bytes and linked_outcome.sha256:
-        linked_sha = linked_outcome.sha256.strip().lower()
-        if len(linked_outcome.pdf_bytes) <= max_pdf_bytes:
-            storage_candidates.append(
-                PDFStorageCandidate(
-                    original_filename=linked_outcome.filename,
-                    pdf_bytes=linked_outcome.pdf_bytes,
-                    sha256=linked_sha,
-                    size_bytes=len(linked_outcome.pdf_bytes),
-                    source_kind="email_link",
-                    source_url=linked_outcome.source_url,
-                    is_primary=bool(primary_sha and linked_sha == primary_sha),
-                )
-            )
     if storage_candidates:
         await persist_bill_source_pdfs(parsed_bill, storage_candidates)
 
@@ -735,6 +909,17 @@ def _is_bill_upgrade_candidate(bill: Bill | None, email_doc: ProcessedEmail) -> 
     if bill.source_type == SourceType.PDF and bill.parser_version != f"pdf:{PDFBillParser.parser_version}":
         return True
     if bill.source_type == SourceType.EMAIL and bill.parser_version != BaseEmailParser.parser_version:
+        return True
+    if bill.source_service == ServiceName.DISTRICT.value and (
+        not bill.source_pdfs
+        or bill.parser_version != DistrictEmailParser.parser_version
+        or bill.metadata.get("is_partial_charges_invoice")
+        or not bill.metadata.get("district_order_id")
+    ):
+        return True
+    if bill.source_service == ServiceName.UBER.value and (
+        "receipt_pdf_url" not in bill.metadata and not bill.source_pdfs
+    ):
         return True
     if (
         email_doc.has_pdf_attachment
@@ -772,6 +957,12 @@ def _should_skip_existing_email(
             from app.models.catalog import is_service_active
 
             if is_service_active(existing.service_detected):
+                if (
+                    existing.service_detected == ServiceName.DISTRICT.value
+                    and upgrade_incomplete
+                    and (existing.has_pdf_attachment or existing.bill_id is None)
+                ):
+                    return False
                 if (
                     existing.service_detected == ServiceName.BLINKIT.value
                     and existing.bill_id is None
@@ -818,6 +1009,13 @@ async def _process_single_message(
     existing = prefetched_existing or await ProcessedEmail.find_one(
         ProcessedEmail.gmail_message_id == msg_id
     )
+    if existing is not None and existing.service_detected == ServiceName.DISTRICT.value:
+        # Refresh District email state because companion bundle messages processed earlier in the same run
+        # may have already linked this message to the unified Bill.
+        refreshed = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == msg_id)
+        if refreshed is not None:
+            existing = refreshed
+            prefetched_bill = None
     if existing is not None:
         existing_bill = prefetched_bill
         if (
@@ -853,10 +1051,18 @@ async def _process_single_message(
                 reclassified_service = reclassified.service
                 existing.service_detected = reclassified_service
 
+        pdf_atts_meta = [att for att in existing.attachments if att.is_pdf]
+        all_pdfs_cached = False
+        if pdf_atts_meta and all(att.sha256 for att in pdf_atts_meta):
+            all_pdfs_cached = True
+            for att in pdf_atts_meta:
+                if await StoredPDF.find_one(StoredPDF.sha256 == (att.sha256 or "").lower()) is None:
+                    all_pdfs_cached = False
+                    break
         has_undownloaded_pdf = (
             download_pdfs
             and existing.has_pdf_attachment
-            and not any(att.sha256 for att in existing.attachments if att.is_pdf)
+            and not all_pdfs_cached
         )
         if (
             existing.status
@@ -870,6 +1076,22 @@ async def _process_single_message(
             and get_parser(reclassified_service) is not None
             and not has_undownloaded_pdf
         ):
+            cached_attachments: list[ExtractedAttachment] = []
+            for att in pdf_atts_meta:
+                if att.sha256:
+                    stored = await StoredPDF.find_one(StoredPDF.sha256 == att.sha256.lower())
+                    if stored is not None and stored.content:
+                        cached_attachments.append(
+                            ExtractedAttachment(
+                                attachment_id=att.attachment_id,
+                                filename=att.filename,
+                                mime_type=att.mime_type,
+                                size_bytes=len(stored.content),
+                                is_pdf=True,
+                                data=bytes(stored.content),
+                                sha256=att.sha256,
+                            )
+                        )
             prev_status = existing.status
             parse_res = await _try_parse_email_to_bill(
                 service_slug=reclassified_service,
@@ -879,7 +1101,10 @@ async def _process_single_message(
                 html_content=existing.raw_html,
                 text_content=existing.raw_text,
                 gmail_message_id=msg_id,
+                attachments=cached_attachments or None,
                 settings=settings,
+                gmail_client=gmail_client,
+                download_pdfs=download_pdfs,
             )
             existing.status = parse_res.status
             existing.bill_id = parse_res.bill_id
@@ -1019,6 +1244,8 @@ async def _process_single_message(
         gmail_message_id=msg_id,
         attachments=extracted_attachments,
         settings=settings,
+        gmail_client=gmail_client,
+        download_pdfs=download_pdfs,
     )
 
     await _upsert_processed_email(
@@ -1207,12 +1434,7 @@ async def _execute_sync_run(
                         "source_email_id": {"$ne": None},
                     }
                 ).to_list()
-                incomplete_bills = [
-                    b
-                    for b in candidate_bills
-                    if b.detail_level != DetailLevel.FULL or not b.items
-                ]
-                bill_by_id: dict[str, Bill] = {str(b.id): b for b in incomplete_bills}
+                bill_by_id: dict[str, Bill] = {str(b.id): b for b in candidate_bills}
                 if bill_by_id:
                     upgrade_emails = await ProcessedEmail.find(
                         {
@@ -1229,6 +1451,20 @@ async def _execute_sync_run(
                             candidate_ids.append(doc.gmail_message_id)
                             seen_candidate_ids.add(doc.gmail_message_id)
                             existing_by_id[doc.gmail_message_id] = doc
+
+                district_skipped = await ProcessedEmail.find(
+                    {
+                        "service_detected": ServiceName.DISTRICT.value,
+                        "status": ProcessedEmailStatus.SKIPPED.value,
+                    }
+                ).to_list()
+                for doc in district_skipped:
+                    if doc.gmail_message_id in seen_candidate_ids:
+                        continue
+                    if doc.has_pdf_attachment or doc.bill_id is None:
+                        candidate_ids.append(doc.gmail_message_id)
+                        seen_candidate_ids.add(doc.gmail_message_id)
+                        existing_by_id[doc.gmail_message_id] = doc
 
         sync_state.current_run_total = len(candidate_ids)
         await sync_state.save()

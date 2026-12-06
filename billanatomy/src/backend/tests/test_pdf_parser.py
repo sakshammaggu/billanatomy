@@ -866,3 +866,73 @@ async def test_parse_blinkit_merged_hsn_items_delivery_split_and_date_only_preci
     assert bill.total_paid == 648.0
     assert bill.order_date == datetime(2026, 12, 4, 18, 30, tzinfo=timezone.utc)
     assert bill.metadata.get("order_date_has_time") is False
+
+
+async def test_parse_district_bill_summary_and_ticketnew_charges_invoice_pdfs() -> None:
+    """District bill-summary and Orbgen/Ticketnew Charges Invoice PDFs identify cleanly as district FULL."""
+    bill_summary_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Order Summary and Receipt"),
+                    (40, 742, "ORDER ID"),
+                    (40, 728, "10000088485596"),
+                    (40, 710, "MOVIE & SHOWTIME"),
+                    (40, 694, "Ramayana (U · Hindi · IMAX 3D)"),
+                    (40, 676, "Movie Theatre: PVR Nexus, Bengaluru"),
+                    (40, 650, "Particulars          Quantity    Total (INR)"),
+                    (40, 634, "Movie Ticket         1           ₹1500.00"),
+                    (40, 618, "Booking Fee          1           ₹88.50"),
+                    (40, 602, "Total                            ₹1588.50"),
+                    (40, 586, "Includes Tax                     ₹13.50"),
+                    (40, 560, "Write to us at feedback@district.in"),
+                ]
+            )
+        ]
+    )
+    parsed_sum = await parse_pdf_bytes(
+        bill_summary_pdf,
+        filename="bill-summary-10000088485596.pdf",
+        received_at=datetime(2026, 11, 9, 20, 32, 30, tzinfo=timezone.utc),
+    )
+    assert parsed_sum.detected_service == "district"
+    sum_bill = parsed_sum.bill
+    assert sum_bill is not None
+    assert sum_bill.detail_level == DetailLevel.FULL
+    assert sum_bill.merchant_name == "Ramayana"
+    assert sum_bill.total_paid == 1588.5
+    assert sum_bill.charges.convenience_fee == 88.5
+    assert sum_bill.charges.taxes == 0.0
+    assert sum_bill.metadata["district_order_id"] == "10000088485596"
+
+    charges_invoice_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Tax Invoice"),
+                    (40, 742, "ORBGEN TECHNOLOGIES PRIVATE LIMITED"),
+                    (40, 724, "Order ID: 10000088485596"),
+                    (40, 708, "Booking ID: TUAUDVV"),
+                    (40, 692, "Cinema Name & Address: PVR Nexus, Bengaluru"),
+                    (40, 640, "Booking Charge       998599   1   ₹75.00"),
+                    (40, 624, "SubTotal                          ₹75.00"),
+                    (40, 608, "Integrated Goods and Service Tax @18%   ₹13.50"),
+                    (40, 592, "Grand Total                       ₹88.50"),
+                ]
+            )
+        ]
+    )
+    parsed_chg = await parse_pdf_bytes(
+        charges_invoice_pdf,
+        filename="Charges Invoice - Order 10000088485596 - Ticketnew.pdf",
+        received_at=datetime(2026, 11, 9, 20, 32, 28, tzinfo=timezone.utc),
+    )
+    assert parsed_chg.detected_service == "district"
+    chg_bill = parsed_chg.bill
+    assert chg_bill is not None
+    assert chg_bill.detail_level == DetailLevel.FULL
+    assert chg_bill.charges.convenience_fee == 75.0
+    assert chg_bill.charges.taxes == 13.5
+    assert chg_bill.total_paid == 88.5
+    assert chg_bill.metadata["is_partial_charges_invoice"] is True
+    assert chg_bill.metadata["booking_id"] == "TUAUDVV"

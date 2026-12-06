@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
+from typing import Iterable
 
 from bs4 import BeautifulSoup
 
@@ -47,8 +48,38 @@ _DISTRICT_BOOKING_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bticket\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
     re.compile(r"\border\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
 )
+_DISTRICT_ORDER_ID_RE = re.compile(
+    r"\border\s*(?:id|no\.?|number|#)\s*[:\-]?(?:\s*\n|\s)*#?(\d{6,20})\b",
+    re.IGNORECASE,
+)
+_DISTRICT_MULTILINE_HEADER_ORDER_ID_RE = re.compile(
+    r"\bORDER\s+ID\b[^\n]*\n\s*(\d{8,20})\b",
+    re.IGNORECASE,
+)
+_DISTRICT_FILENAME_ORDER_ID_RE = re.compile(
+    r"(?:bill[-_\s]?summary[-_\s]?|order[-_\s]+)(\d{8,20})\b",
+    re.IGNORECASE,
+)
+_DISTRICT_BOOKING_ID_ONLY_RE = re.compile(
+    r"\bbooking\s*(?:id|no\.?|number|code|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b",
+    re.IGNORECASE,
+)
 _DISTRICT_SUBJECT_EVENT_RE = re.compile(
-    r"\b(?:tickets?|booking(?:\s+confirmed|\s+confirmation)?|passes?)\s+(?:for|at)\s+(?P<name>.+?)(?:\s+on\s+|\s+at\s+|\s*\|\s*|\s*$)",
+    r"\b(?:tickets?|booking(?:\s+confirmed|\s+confirmation)?|passes?)\s+(?:for|at)\s+(?P<name>.+?)"
+    r"(?:\s+(?:is|are|has\s+been)\s+confirmed\b|\s+confirmed\b|\s+on\s+|\s+at\s+|\s*\|\s*|\s*$)",
+    re.IGNORECASE,
+)
+_TRAILING_CONFIRMED_RE = re.compile(
+    r"\s+(?:(?:is|are|has\s+been)\s+confirmed|confirmed)$",
+    re.IGNORECASE,
+)
+_MOVIE_CERT_FORMAT_RE = re.compile(
+    r"^\s*\([UA/+\d]{1,5}\)\s*(?:\||$)|^\s*(?:U|UA|A|S)\s*\|\s*(?:Hindi|English|Tamil|Telugu|Kannada|Malayalam|Bengali|Marathi)",
+    re.IGNORECASE,
+)
+_DISTRICT_ITEM_SKIP_RE = re.compile(
+    r"^(?:payment(?:\s+(?:details|method|mode))?|transaction\s*id)$|"
+    r"\b(?:samsung|google|amazon)\s*pay(?:\s+upi)?|\b(?:gpay|phonepe|paytm|bhim\s+upi|upi)\b",
     re.IGNORECASE,
 )
 _GENERIC_DISTRICT_HEADING_RE = re.compile(
@@ -83,6 +114,53 @@ def _infer_event_type(text: str, explicit_type: str | None) -> str:
     return "events"
 
 
+def extract_district_identifiers(
+    text: str,
+    subject: str = "",
+    filenames: Iterable[str] = (),
+) -> tuple[str | None, str | None]:
+    """Return ``(district_order_id, booking_id)`` from District body, subject, and PDF names."""
+    district_order_id: str | None = None
+    booking_id: str | None = None
+
+    for candidate_src in (text, subject):
+        if not candidate_src:
+            continue
+        if district_order_id is None:
+            m = _DISTRICT_ORDER_ID_RE.search(candidate_src) or _DISTRICT_MULTILINE_HEADER_ORDER_ID_RE.search(candidate_src)
+            if m:
+                district_order_id = m.group(1).strip()
+        if booking_id is None:
+            bm = _DISTRICT_BOOKING_ID_ONLY_RE.search(clean_text(candidate_src))
+            if bm:
+                val = bm.group(1).strip(" .,:;#-")
+                if val.lower() not in {"id", "no", "number", "date", "confirmed", "details"}:
+                    booking_id = val
+
+    if district_order_id is None:
+        for fname in filenames:
+            if not fname:
+                continue
+            fm = _DISTRICT_FILENAME_ORDER_ID_RE.search(fname)
+            if fm:
+                district_order_id = fm.group(1).strip()
+                break
+
+    return district_order_id, booking_id
+
+
+def _clean_event_title(raw: str | None) -> str | None:
+    """Strip confirmation phrasing and movie certification noise from event titles."""
+    if not raw:
+        return None
+    cleaned = clean_text(raw)
+    cleaned = _TRAILING_CONFIRMED_RE.sub("", cleaned).strip(" -|:,.")
+    cleaned = re.sub(r"\s*\([UA/+\d]{1,5}\s*(?:·|\||\?).*$", "", cleaned).strip()
+    if not cleaned or _GENERIC_DISTRICT_HEADING_RE.match(cleaned):
+        return None
+    return cleaned[:240]
+
+
 def _extract_event_details(
     soup: BeautifulSoup,
     pairs: list[tuple[str, str]],
@@ -103,8 +181,8 @@ def _extract_event_details(
         if not cleaned_val:
             continue
         if low in {"event", "event name", "movie", "movie name", "show", "experience"}:
-            event_name = event_name or cleaned_val[:240]
-        elif low in {"venue", "cinema", "theatre", "theater", "location", "restaurant"}:
+            event_name = event_name or _clean_event_title(cleaned_val)
+        elif low in {"venue", "cinema", "theatre", "theater", "location", "restaurant", "cinema name", "movie theatre"}:
             venue = venue or cleaned_val[:240]
         elif "seat" in low or low in {"section", "tier"}:
             seats = seats or cleaned_val[:120]
@@ -116,6 +194,61 @@ def _extract_event_details(
             explicit_type = explicit_type or cleaned_val[:60]
 
     if event_name is None:
+        lines = [clean_text(ln) for ln in body_text.splitlines() if clean_text(ln)]
+        for idx, line in enumerate(lines):
+            if line.lower().startswith("movie & showtime") and idx + 1 < len(lines):
+                cand = _clean_event_title(lines[idx + 1])
+                if cand:
+                    event_name = cand
+                    break
+            if idx > 0 and _MOVIE_CERT_FORMAT_RE.match(line):
+                prev = _clean_event_title(lines[idx - 1])
+                if prev and not prev.lower().startswith(("order id", "booking", "scan this")):
+                    event_name = prev
+                    break
+
+    # Extract whitespace-separated or stacked two-line District metadata rows
+    lines_clean = [clean_text(raw_line) for raw_line in body_text.splitlines() if clean_text(raw_line)]
+    for idx, cleaned_line in enumerate(lines_clean):
+        low_ln = cleaned_line.lower().rstrip(": ")
+        next_ln = lines_clean[idx + 1] if idx + 1 < len(lines_clean) else None
+        if venue is None:
+            if low_ln in {"theatre", "theater", "cinema", "venue", "movie theatre"} and next_ln:
+                venue = next_ln[:240]
+            else:
+                m_venue = re.match(
+                    r"^(?:cinema|movie\s+theatre|theatre|theater|venue)(?:\s+name(?:\s*(?:&|and)\s*address)?)?\s*[:\-]+\s*(.{3,200})$|"
+                    r"^(?:theatre|theater|venue)\s+(.{3,200})$",
+                    cleaned_line,
+                    re.IGNORECASE,
+                )
+                cand_v = (m_venue.group(1) or m_venue.group(2)) if m_venue else None
+                if cand_v and cand_v.strip().lower() not in {"&", "name", "location", "name & address"}:
+                    venue = cand_v.strip()[:240]
+        if screen is None:
+            if low_ln in {"screen", "audi"} and next_ln:
+                screen = next_ln[:120]
+            else:
+                m_screen = re.match(r"^screen\s*[:\-]?\s+(.{2,100})$|^audi\s*[:\-]+\s*(.{2,100})$", cleaned_line, re.IGNORECASE)
+                cand_s = (m_screen.group(1) or m_screen.group(2)) if m_screen else None
+                if cand_s:
+                    screen = cand_s.strip()[:120]
+        if seats is None:
+            if low_ln in {"seat", "seats"} and next_ln:
+                seats = next_ln[:120]
+            else:
+                m_seats = re.match(r"^seats?\s*[:\-]?\s+(.{1,100})$", cleaned_line, re.IGNORECASE)
+                if m_seats:
+                    seats = m_seats.group(1).strip()[:120]
+        if event_date is None:
+            if low_ln in {"date & time", "showtime", "show time", "show date"} and next_ln:
+                event_date = next_ln[:120]
+            else:
+                m_dt = re.match(r"^(?:date\s*&\s*time|showtime|show\s*date)\s*[:\-]?\s+(.{6,100})$", cleaned_line, re.IGNORECASE)
+                if m_dt:
+                    event_date = m_dt.group(1).strip()[:120]
+
+    if event_name is None:
         for tag in soup.find_all(["h1", "h2", "h3"]):
             heading = visible_text(tag)
             if (
@@ -125,16 +258,15 @@ def _extract_event_details(
                 and "₹" not in heading
                 and not heading.lower().startswith("booking")
             ):
-                event_name = heading[:240]
-                break
+                event_name = _clean_event_title(heading)
+                if event_name:
+                    break
 
     if event_name is None:
         decoded_subject = clean_text(decode_rfc2047(subject))
         subj_match = _DISTRICT_SUBJECT_EVENT_RE.search(decoded_subject)
         if subj_match:
-            candidate = clean_text(subj_match.group("name"))
-            if candidate and not _GENERIC_DISTRICT_HEADING_RE.match(candidate):
-                event_name = candidate[:240]
+            event_name = _clean_event_title(subj_match.group("name"))
 
     event_type = _infer_event_type(f"{subject}\n{body_text}", explicit_type)
     return {
@@ -212,9 +344,25 @@ def _extract_district_items(
         html_content,
         default_category=event_type,
         reported_item_total=reported_item_total,
+        extra_skip_re=_DISTRICT_ITEM_SKIP_RE,
     )
     if table_items:
-        return categorize_district_items(table_items, event_type)
+        categorized = categorize_district_items(table_items, event_type)
+        # Drop bare "Tickets" section-subtotal row when specific ticket rows equal its amount
+        bare_tickets = [i for i in categorized if i.name.strip().lower() in {"ticket", "tickets"}]
+        specific_tickets = [
+            i
+            for i in categorized
+            if i.name.strip().lower() not in {"ticket", "tickets"} and i.category == event_type
+        ]
+        if bare_tickets and specific_tickets:
+            bare_sum = round_currency(sum(i.line_total for i in bare_tickets))
+            specific_sum = round_currency(sum(i.line_total for i in specific_tickets))
+            if abs(bare_sum - specific_sum) <= 1.0:
+                categorized = [
+                    i for i in categorized if i.name.strip().lower() not in {"ticket", "tickets"}
+                ]
+        return categorized
     return extract_district_labeled_items(pairs, event_type)
 
 
@@ -223,7 +371,7 @@ class DistrictEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.DISTRICT.value
     vertical: str = Vertical.EVENTS.value
-    parser_version: str = "1.1.0"
+    parser_version: str = "1.2.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for transactional District booking/ticket confirmation emails."""
@@ -271,8 +419,14 @@ class DistrictEmailParser(BaseEmailParser):
             return None
 
         merchant_name = details["event_name"] or details["venue"] or "District Booking"
-        order_ref = extract_order_ref(body_text, _DISTRICT_BOOKING_REF_PATTERNS) or extract_order_ref(
-            subject, _DISTRICT_BOOKING_REF_PATTERNS
+        district_order_id, booking_id = extract_district_identifiers(
+            body_text, decode_rfc2047(subject)
+        )
+        order_ref = (
+            booking_id
+            or extract_order_ref(body_text, _DISTRICT_BOOKING_REF_PATTERNS)
+            or extract_order_ref(subject, _DISTRICT_BOOKING_REF_PATTERNS)
+            or district_order_id
         )
         order_date, order_date_has_time = extract_datetime_with_precision(
             body_text,
@@ -285,7 +439,8 @@ class DistrictEmailParser(BaseEmailParser):
             item.quantity for item in items if item.category != "food_and_beverage"
         )
         metadata = {
-            "booking_id": order_ref,
+            "booking_id": booking_id or order_ref,
+            "district_order_id": district_order_id,
             "event_name": details["event_name"],
             "venue": details["venue"],
             "event_type": event_type,

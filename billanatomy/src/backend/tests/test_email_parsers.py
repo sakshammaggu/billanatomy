@@ -481,3 +481,53 @@ async def test_ist_timestamp_normalization_and_date_only_precision() -> None:
     )
     assert has_time_same_day is True
     assert dt_same_day == datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc)
+
+
+async def test_district_real_ramayana_html_skips_payment_rail_and_duplicate_tickets_row() -> None:
+    """District movie HTML with 'Tickets' summary + itemized row + 'Samsung Pay UPI' parses FULL without 3x total inflation."""
+    parser = DistrictEmailParser()
+    html = """
+    <html><body>
+      <p>Booking Date : Tue, 10 November 2026, 2:02 AM</p>
+      <p>Order ID : 10000088485596</p>
+      <p>Ramayana</p>
+      <p>(U) | Hindi | IMAX 3D</p>
+      <table>
+        <tr><td>Booking ID</td><td>TUAUDVV</td></tr>
+        <tr><td>Date &amp; Time</td><td>Sunday, 15 November 2026 | 6:25 PM</td></tr>
+        <tr><td>Theatre</td><td>PVR Nexus (Formerly Forum), Koramangala, Bengaluru</td></tr>
+        <tr><td>Screen</td><td>AUDI 1 IMAX</td></tr>
+        <tr><td>Seats</td><td>QR - P21</td></tr>
+      </table>
+      <table><tr><td>Tickets</td><td>₹1500</td></tr></table>
+      <table><tr><td>1 x Classic tickets @ ₹1500 each</td><td>₹1500</td></tr></table>
+      <table><tr><td>Taxes &amp; Fees</td><td>₹88.50</td></tr></table>
+      <table><tr><td>Total Amount Paid</td><td>₹1588.50</td></tr></table>
+      <table>
+        <tr><td colspan="2">Payment</td></tr>
+        <tr><td>Samsung Pay UPI</td><td>₹1588.50</td></tr>
+        <tr><td colspan="2">Transaction ID: 10000088485596</td></tr>
+      </table>
+    </body></html>
+    """
+    bill = await parser.parse(
+        html,
+        "It’s Showtime! 🎬 Your movie ticket for Ramayana is confirmed",
+        datetime(2026, 11, 9, 20, 32, 31, tzinfo=timezone.utc),
+    )
+    assert bill is not None
+    assert bill.merchant_name == "Ramayana"
+    assert bill.order_ref == "TUAUDVV"
+    assert bill.detail_level == DetailLevel.FULL
+    assert len(bill.items) == 1
+    assert bill.items[0].name == "Classic tickets @ ₹1500 each"
+    assert bill.items[0].quantity == 1
+    assert bill.items[0].line_total == 1500.0
+    assert bill.charges.taxes == 88.5
+    assert bill.total_paid == 1588.5
+    assert bill.metadata["event_name"] == "Ramayana"
+    assert bill.metadata["district_order_id"] == "10000088485596"
+    assert bill.metadata["venue"] == "PVR Nexus (Formerly Forum), Koramangala, Bengaluru"
+    assert bill.metadata["screen"] == "AUDI 1 IMAX"
+    assert bill.metadata["seats"] == "QR - P21"
+    assert bill.metadata["ticket_count"] == 1
