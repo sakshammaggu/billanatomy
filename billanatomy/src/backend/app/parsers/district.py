@@ -18,7 +18,7 @@ from app.parsers.base import (
     build_soup,
     clean_text,
     decode_rfc2047,
-    extract_datetime_from_text,
+    extract_datetime_with_precision,
     extract_label_value_pairs,
     extract_order_items,
     extract_order_ref,
@@ -223,7 +223,7 @@ class DistrictEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.DISTRICT.value
     vertical: str = Vertical.EVENTS.value
-    parser_version: str = "1.0.0"
+    parser_version: str = "1.1.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for transactional District booking/ticket confirmation emails."""
@@ -274,7 +274,7 @@ class DistrictEmailParser(BaseEmailParser):
         order_ref = extract_order_ref(body_text, _DISTRICT_BOOKING_REF_PATTERNS) or extract_order_ref(
             subject, _DISTRICT_BOOKING_REF_PATTERNS
         )
-        order_date = extract_datetime_from_text(
+        order_date, order_date_has_time = extract_datetime_with_precision(
             body_text,
             fallback=received_at,
             label_hints=("booked on", "booking date", "order date", "purchased on", "date"),
@@ -294,6 +294,7 @@ class DistrictEmailParser(BaseEmailParser):
             "screen": details["screen"],
             "ticket_count": ticket_count if ticket_count > 0 else None,
             "inclusive_tax_breakup": financials.inclusive_tax_breakup,
+            "order_date_has_time": order_date_has_time,
         }
 
         return self.build_bill(

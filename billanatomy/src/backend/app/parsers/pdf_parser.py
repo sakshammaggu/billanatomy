@@ -28,6 +28,7 @@ from app.parsers.base import (
     build_soup,
     clean_text,
     extract_datetime_from_text,
+    extract_datetime_with_precision,
     extract_order_ref,
     extract_payment_method,
     extract_retail_financials,
@@ -113,7 +114,16 @@ _HEADER_CELL_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_ITEM_META_LABEL_RE = re.compile(
-    r"\b(?:order|invoice|booking|trip|ride|receipt|gstin|fssai|pan|tan|sac|hsn|date|time|phone|mobile|email|address|customer|delivered|pickup|drop|venue|cinema|screen|seat|payment|paid|status)\b",
+    r"\b(?:order|invoice|booking|trip|ride|receipt|gstin|fssai|pan|tan|date|time|phone|mobile|email|address|customer|delivered|pickup|drop|venue|cinema|screen|seat|payment|paid|status)\b|"
+    r"\b(?:hsn|sac)\s*(?:code|no\.?|number|:)|^(?:hsn|sac)$",
+    re.IGNORECASE,
+)
+_INLINE_HSN_SAC_TAG_RE = re.compile(
+    r"\s*\(\s*(?:HSN|SAC)(?:\s*[-:]?\s*[A-Z0-9]{2,12})?\s*(?:\)|$)",
+    re.IGNORECASE,
+)
+_ANNEXURE_TABLE_HEADER_RE = re.compile(
+    r"\b(?:nature\s+of\s+charge|tax\s+rate|cess\s+rate)\b",
     re.IGNORECASE,
 )
 _GENERIC_INVOICE_HEADING_RE = re.compile(
@@ -529,6 +539,11 @@ def _is_pdf_item_header(cells: list[str]) -> _TableColumnMap | None:
     non_empty = [c for c in cells if c]
     if len(non_empty) < 2:
         return None
+    if any(_ANNEXURE_TABLE_HEADER_RE.search(c) for c in non_empty) and not any(
+        re.search(r"\b(?:item|particulars|description|product|dish|goods|qty|quantity|total)\b", c, re.IGNORECASE)
+        for c in non_empty
+    ):
+        return None
     header_hits = sum(1 for c in non_empty if _HEADER_CELL_RE.search(c))
     if header_hits < 2:
         return None
@@ -656,13 +671,20 @@ class _SignalAccumulator:
         self.total_track: list[tuple[str, int, float, str | None]] = []
         self.taxable_track: list[tuple[str, int, float, str | None]] = []
 
-    def add_pair(self, label: str, value: str, *, from_structured: bool) -> None:
+    def add_pair(
+        self,
+        label: str,
+        value: str,
+        *,
+        from_structured: bool,
+        allow_duplicate_structured: bool = False,
+    ) -> None:
         cleaned_label = clean_text(label).strip(":-–— ")
         cleaned_value = clean_text(value)
         if not cleaned_label or not cleaned_value or len(cleaned_label) > 120:
             return
         sig_key = (cleaned_label.lower(), cleaned_value.lower())
-        if sig_key in self.seen_pairs:
+        if sig_key in self.seen_pairs and not (from_structured and allow_duplicate_structured):
             return
         amt = parse_inr_or_free(cleaned_value, allow_bare_number=True)
         if amt is not None and not from_structured:
@@ -694,6 +716,14 @@ def _extract_table_signals(
     """Extract pairs and GST-aware line items from bordered pdfplumber tables."""
     for table in tables:
         col_map: _TableColumnMap | None = None
+        is_annexure_table = any(
+            _ANNEXURE_TABLE_HEADER_RE.search(cell)
+            for row in table[:2]
+            for cell in row
+            if cell
+        )
+        if is_annexure_table:
+            continue
         for row in table:
             non_empty = [c for c in row if c]
             if not non_empty:
@@ -737,7 +767,22 @@ def _extract_table_signals(
                     )
                     else first_cell
                 )
-                acc.add_pair(label_cell, non_empty[-1], from_structured=True)
+                amt_cell = (
+                    row[col_map.amount_idx]
+                    if (
+                        col_map is not None
+                        and col_map.amount_idx is not None
+                        and col_map.amount_idx < len(row)
+                        and row[col_map.amount_idx]
+                    )
+                    else non_empty[-1]
+                )
+                acc.add_pair(
+                    label_cell,
+                    amt_cell,
+                    from_structured=True,
+                    allow_duplicate_structured=(col_map is not None),
+                )
                 continue
 
             if col_map is not None and col_map.name_idx < len(row):
@@ -770,24 +815,25 @@ def _extract_table_signals(
                 )
                 parsed_qty = _parse_pdf_qty(qty_raw)
 
+                raw_name_clean = clean_text(_INLINE_HSN_SAC_TAG_RE.sub("", raw_name)) or clean_text(raw_name)
                 # Multi-line wrapped item description inside pdfplumber table
                 if (
-                    raw_name
+                    raw_name_clean
                     and amt is None
                     and parsed_qty is None
                     and acc.total_track
-                    and not _is_non_item_label(raw_name)
-                    and not _DATE_OR_CODE_LINE_RE.match(raw_name)
+                    and not _is_non_item_label(raw_name_clean)
+                    and not _DATE_OR_CODE_LINE_RE.match(raw_name_clean)
                 ):
                     prev_name, prev_q, prev_a, prev_c = acc.total_track[-1]
-                    merged_name = f"{prev_name} {raw_name}"[:240]
+                    merged_name = f"{prev_name} {raw_name_clean}"[:240]
                     acc.total_track[-1] = (merged_name, prev_q, prev_a, prev_c)
                     _, tq, ta, tc = acc.taxable_track[-1]
                     acc.taxable_track[-1] = (merged_name, tq, ta, tc)
                     continue
 
-                if raw_name and amt is not None and amt >= 0.0 and not _is_non_item_label(raw_name):
-                    inferred_qty, clean_name = parse_quantity_and_name(raw_name)
+                if raw_name_clean and amt is not None and amt >= 0.0 and not _is_non_item_label(raw_name_clean):
+                    inferred_qty, clean_name = parse_quantity_and_name(raw_name_clean)
                     qty = parsed_qty if parsed_qty is not None else inferred_qty
                     pre_tax = taxable_amt
                     if pre_tax is None and unit_amt is not None and unit_amt > 0:
@@ -1224,7 +1270,7 @@ class PDFBillParser(BaseEmailParser):
 
     service_name: str = ServiceName.OTHER.value
     vertical: str = Vertical.OTHER.value
-    parser_version: str = "1.0.0"
+    parser_version: str = "1.1.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Accept PDF payloads generically when invoked directly."""
@@ -1360,7 +1406,7 @@ class PDFBillParser(BaseEmailParser):
         if service == ServiceName.UBER.value:
             vehicle_type = _detect_vehicle_type(body_text, title_hint)
             order_ref = extract_order_ref(body_text, _UBER_TRIP_REF_PATTERNS)
-            order_date = extract_datetime_from_text(
+            order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
                 fallback=received_at,
                 label_hints=("trip date", "ride date", "invoice date", "date", "issued on"),
@@ -1377,6 +1423,7 @@ class PDFBillParser(BaseEmailParser):
                 return None
             metadata = {
                 **base_pdf_meta,
+                "order_date_has_time": has_order_time,
                 "trip_id": order_ref,
                 "vehicle_type": vehicle_type,
                 "pickup": route["pickup"],
@@ -1425,7 +1472,7 @@ class PDFBillParser(BaseEmailParser):
                 return None
             merchant_name = details["event_name"] or details["venue"] or "District Booking"
             order_ref = extract_order_ref(body_text, _DISTRICT_BOOKING_REF_PATTERNS)
-            order_date = extract_datetime_from_text(
+            order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
                 fallback=received_at,
                 label_hints=("booked on", "booking date", "invoice date", "order date", "date"),
@@ -1435,6 +1482,7 @@ class PDFBillParser(BaseEmailParser):
             )
             metadata = {
                 **base_pdf_meta,
+                "order_date_has_time": has_order_time,
                 "booking_id": order_ref,
                 "event_name": details["event_name"],
                 "venue": details["venue"],
@@ -1450,7 +1498,7 @@ class PDFBillParser(BaseEmailParser):
                 return None
             merchant_name = _extract_restaurant_name(empty_soup, signals.pairs, lines, title_hint)
             order_ref = extract_order_ref(body_text, _ZOMATO_ORDER_REF_PATTERNS)
-            order_date = extract_datetime_from_text(
+            order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
                 fallback=received_at,
                 label_hints=("ordered on", "order time", "order date", "invoice date", "delivered on", "date"),
@@ -1465,6 +1513,7 @@ class PDFBillParser(BaseEmailParser):
                     delivery_address = clean_text(value)[:240]
             metadata = {
                 **base_pdf_meta,
+                "order_date_has_time": has_order_time,
                 "restaurant_address": restaurant_address,
                 "delivery_address": delivery_address,
                 "item_total_reported": financials.reported_item_total,
@@ -1484,7 +1533,7 @@ class PDFBillParser(BaseEmailParser):
             )
             merchant_name = _extract_store_name(signals.pairs)
             order_ref = extract_order_ref(body_text, _BLINKIT_ORDER_REF_PATTERNS)
-            order_date = extract_datetime_from_text(
+            order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
                 fallback=received_at,
                 label_hints=("order date", "ordered on", "invoice date", "delivered on", "date"),
@@ -1497,6 +1546,7 @@ class PDFBillParser(BaseEmailParser):
                     break
             metadata = {
                 **base_pdf_meta,
+                "order_date_has_time": has_order_time,
                 "store_name": merchant_name if merchant_name != "Blinkit" else None,
                 "delivery_address": delivery_address,
                 "item_total_reported": financials.reported_item_total,
@@ -1524,13 +1574,14 @@ class PDFBillParser(BaseEmailParser):
                 return None
             merchant_name = _extract_generic_merchant_name(signals.pairs, lines, safe_filename)
             order_ref = extract_order_ref(body_text)
-            order_date = extract_datetime_from_text(
+            order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
                 fallback=received_at,
                 label_hints=("invoice date", "order date", "bill date", "date", "issued on"),
             )
             metadata = {
                 **base_pdf_meta,
+                "order_date_has_time": has_order_time,
                 "item_total_reported": financials.reported_item_total,
                 "savings_callout": financials.savings_callout,
                 "inclusive_tax_breakup": financials.inclusive_tax_breakup,

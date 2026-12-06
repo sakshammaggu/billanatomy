@@ -148,14 +148,14 @@ NON_ITEM_LABEL_RE = re.compile(
     r"total\s*mrp|sub[\s-]*total|grand\s*total|bill\s*total|order\s*total|invoice\s*total|total\s*invoice\s*value|"
     r"net\s*(?:amount|payable|total)|total\s*(?:paid|payable|amount|bill|charges?|savings?|discount|tax(?:es)?)|"
     r"amount\s*(?:paid|payable|charged|due)|to\s*pay|paid\s*(?:via|using|with|by)|"
-    r"delivery\s*(?:charge|fee|partner)|platform\s*(?:fee|charge)|handling\s*(?:fee|charge)|"
+    r"delivery\s*(?:(?:and|&)\s+other\s+)?(?:charges?|fee|partner)|platform\s*(?:fee|charge)|handling\s*(?:fee|charge)|"
     r"small\s*cart|low\s*cart|packaging|packing\s*charge|bag\s*fee|"
     r"surge|rain\s*(?:fee|surge)|high\s*demand|convenience\s*(?:fee|charge)|"
     r"booking\s*fee|internet\s*handling|shipping|gst|cgst|sgst|igst|utgst|vat|"
     r"tax(?:es)?|tip|donation|feeding\s*india|promo(?:tion)?|coupon|discount|"
     r"cashback|you\s*saved|savings|credits|wallet|uber\s*cash|zomato\s*(?:pay|gold|pro|credits)|"
     r"round(?:ing|\s*off)|order\s*(?:id|no|number|date|time)|invoice\s*(?:id|no|number|date)|"
-    r"booking\s*(?:id|no)|trip\s*(?:id|no)|gstin|fssai|hsn|sac|"
+    r"booking\s*(?:id|no)|trip\s*(?:id|no)|gstin|fssai|(?:hsn|sac)\s*(?:code|no\.?|number|:)|^(?:hsn|sac)$|"
     r"delivered\s*(?:to|at|from)|ordered\s*(?:from|on|at)|bill\s*to|ship\s*to|customer|phone|mobile|address"
     r")\b)",
     re.IGNORECASE,
@@ -518,13 +518,18 @@ def extract_label_value_pairs(
     return pairs
 
 
-def extract_datetime_from_text(
+_EXPLICIT_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
+_EXPLICIT_UTC_SUFFIX_RE = re.compile(r"\b(?:UTC|GMT)\b", re.IGNORECASE)
+
+
+def extract_datetime_with_precision(
     text: str,
     *,
     fallback: datetime,
     label_hints: tuple[str, ...] = (),
-) -> datetime:
-    """Parse an order/booking/trip timestamp from receipt text, normalizing to UTC."""
+    default_timezone: timezone = _IST_TIMEZONE,
+) -> tuple[datetime, bool]:
+    """Parse an order/booking/trip timestamp to UTC and report whether a clock time was present."""
     normalized_fallback = ensure_utc(fallback)
     lines = [clean_text(line) for line in text.splitlines() if clean_text(line)]
 
@@ -538,11 +543,15 @@ def extract_datetime_from_text(
             search_scopes.append("\n".join(hinted_lines))
     search_scopes.append(clean_text(text))
 
+    date_only_fallback: datetime | None = None
+
     for scope in search_scopes:
         for pattern, dayfirst in _DATE_CANDIDATE_PATTERNS:
             for match in pattern.finditer(scope):
                 candidate = match.group(0)
+                has_time = bool(_EXPLICIT_TIME_RE.search(candidate))
                 has_ist = bool(_IST_SUFFIX_RE.search(candidate))
+                has_utc = bool(_EXPLICIT_UTC_SUFFIX_RE.search(candidate))
                 cleaned_candidate = _IST_SUFFIX_RE.sub("", candidate)
                 cleaned_candidate = _DATE_CLEAN_AT_RE.sub(" ", cleaned_candidate).strip(" ,")
                 try:
@@ -551,11 +560,45 @@ def extract_datetime_from_text(
                     continue
                 if not (2015 <= parsed.year <= 2035):
                     continue
-                if parsed.tzinfo is None and has_ist:
-                    parsed = parsed.replace(tzinfo=_IST_TIMEZONE)
-                return ensure_utc(parsed)
+                if parsed.tzinfo is None:
+                    if has_utc:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    elif has_ist or default_timezone is not None:
+                        parsed = parsed.replace(tzinfo=default_timezone)
+                utc_dt = ensure_utc(parsed)
+                if has_time:
+                    return utc_dt, True
+                if date_only_fallback is None:
+                    date_only_fallback = ensure_utc(
+                        parsed.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=default_timezone)
+                    )
 
-    return normalized_fallback
+    if date_only_fallback is not None:
+        fallback_ist = normalized_fallback.astimezone(_IST_TIMEZONE)
+        target_ist = date_only_fallback.astimezone(_IST_TIMEZONE)
+        if (
+            fallback_ist.date() == target_ist.date()
+            and (fallback_ist.hour != 0 or fallback_ist.minute != 0 or fallback_ist.second != 0)
+        ):
+            return normalized_fallback, True
+        return date_only_fallback, False
+
+    return normalized_fallback, True
+
+
+def extract_datetime_from_text(
+    text: str,
+    *,
+    fallback: datetime,
+    label_hints: tuple[str, ...] = (),
+) -> datetime:
+    """Parse an order/booking/trip timestamp from receipt text, normalizing naive Indian timestamps to UTC."""
+    dt, _ = extract_datetime_with_precision(
+        text,
+        fallback=fallback,
+        label_hints=label_hints,
+    )
+    return dt
 
 
 def extract_order_ref(
@@ -1189,7 +1232,7 @@ class BaseEmailParser(ABC):
 
     service_name: str
     vertical: str
-    parser_version: str = "1.0.0"
+    parser_version: str = "1.1.0"
 
     @abstractmethod
     async def can_parse(self, sender: str, subject: str) -> bool:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from beanie import Document, Insert, Replace, Save, before_event
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -145,6 +145,37 @@ class BillDiscounts(BaseModel):
         return round_currency(max(0.0, self.total_discount - self.cashback))
 
 
+class BillSourcePDF(BaseModel):
+    """Normalized PDF document metadata and DB reference attached to a Bill."""
+
+    sha256: str = Field(..., min_length=64, max_length=64)
+    filename: str = Field(..., min_length=1, max_length=255)
+    label: str = Field(default="PDF Invoice", min_length=1, max_length=64)
+    original_filename: str | None = Field(default=None, max_length=255)
+    size_bytes: int = Field(default=0, ge=0)
+    source_kind: Literal["attachment", "email_link", "upload"] = Field(default="attachment")
+    source_url: str | None = Field(default=None, max_length=2048)
+    is_primary: bool = Field(default=False)
+
+    @field_validator("sha256")
+    @classmethod
+    def normalize_sha256(cls, value: str) -> str:
+        """Normalize hex SHA-256 digest."""
+        return value.strip().lower()
+
+    @field_validator("filename", "label")
+    @classmethod
+    def clean_required_names(cls, value: str) -> str:
+        """Ensure PDF filename and label are non-blank."""
+        return require_non_blank(value, "PDF field")
+
+    @field_validator("original_filename", "source_url", mode="before")
+    @classmethod
+    def clean_optional_fields(cls, value: str | None) -> str | None:
+        """Collapse blank optional PDF metadata to None."""
+        return strip_optional_str(value)
+
+
 class BillFields(BaseModel):
     """Shared validated fields reused across Bill document and API schemas."""
 
@@ -171,6 +202,7 @@ class BillFields(BaseModel):
     source_email_id: str | None = Field(default=None, max_length=128)
     source_file_path: str | None = Field(default=None, max_length=512)
     raw_content_ref: str | None = Field(default=None, max_length=512)
+    source_pdfs: list[BillSourcePDF] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     user_rating: int | None = Field(default=None, ge=1, le=5)

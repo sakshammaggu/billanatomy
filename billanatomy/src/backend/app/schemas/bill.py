@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem
+from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem, BillSourcePDF
 from app.models.catalog import infer_vertical_for_service
 from app.models.common import (
     ObjectIdStr,
@@ -263,6 +263,7 @@ class BillSummary(BaseModel):
     merchant_name: str
     canonical_merchant: str | None = None
     order_date: datetime
+    order_date_has_time: bool = True
     total_paid: float
     currency: str = "INR"
     hidden_fees_total: float = 0.0
@@ -285,6 +286,7 @@ class BillSummary(BaseModel):
             merchant_name=bill.merchant_name,
             canonical_merchant=bill.canonical_merchant,
             order_date=bill.order_date,
+            order_date_has_time=bool(bill.metadata.get("order_date_has_time", True)),
             total_paid=bill.total_paid,
             currency=bill.currency,
             hidden_fees_total=bill.hidden_fees_total,
@@ -306,13 +308,16 @@ class BillResponse(BillFields):
     id: ObjectIdStr
     items_subtotal: float = 0.0
     hidden_fees_total: float = 0.0
+    order_date_has_time: bool = True
     created_at: datetime
     updated_at: datetime
 
     @classmethod
     def from_bill(cls, bill: Bill) -> BillResponse:
         """Convert a Beanie Bill document into a serialized response DTO."""
-        return cls.model_validate(bill, from_attributes=True)
+        resp = cls.model_validate(bill, from_attributes=True)
+        resp.order_date_has_time = bool(bill.metadata.get("order_date_has_time", True))
+        return resp
 
 
 class BillListResponse(BaseModel):

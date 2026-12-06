@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import importlib.util
 import logging
 from typing import Any, Literal
@@ -20,9 +21,14 @@ from app.models.enums import DetailLevel, ProcessedEmailStatus, ServiceName, Sou
 from app.models.oauth import OAuthCredential
 from app.models.processed_email import EmailAttachmentMeta, ProcessedEmail
 from app.models.sync_state import SyncState
-from app.parsers.base import extract_order_ref, is_non_receipt_subject, round_currency
+from app.parsers.base import (
+    BaseEmailParser,
+    extract_order_ref,
+    is_non_receipt_subject,
+    round_currency,
+)
 from app.parsers.blinkit import _BLINKIT_ORDER_REF_PATTERNS, extract_blinkit_invoice_links
-from app.parsers.pdf_parser import PDFParserError, parse_pdf_bytes
+from app.parsers.pdf_parser import PDFBillParser, PDFParserError, parse_pdf_bytes
 from app.parsers.registry import (
     SenderClassification,
     build_gmail_sender_query,
@@ -61,6 +67,11 @@ from app.services.gmail import (
     get_auth_status,
     get_email_content,
     parse_email_headers,
+)
+from app.services.pdf_storage import (
+    PDFStorageCandidate,
+    extract_sha256_from_raw_ref,
+    persist_bill_source_pdfs,
 )
 
 logger = logging.getLogger(__name__)
@@ -322,11 +333,27 @@ _DETAIL_LEVEL_RANK: dict[DetailLevel, int] = {
 }
 
 
-def _bill_quality_key(bill: Bill) -> tuple[int, int, int, float]:
-    """Rank parsed bills preferring itemized orders over 0-item fee invoices, then completeness."""
+def _bill_quality_key(bill: Bill) -> tuple[int, int, int, int, float]:
+    """Rank parsed bills preferring itemized Order_ID summaries over partial tax/fee invoices."""
+    file_hint = (
+        bill.source_file_path
+        or str(bill.metadata.get("pdf_original_filename") or "")
+    ).strip().lower()
+    if "order_id" in file_hint or "order_summary" in file_hint:
+        summary_priority = 2
+    elif (
+        "order_invoice" in file_hint
+        or "restaurant_invoice" in file_hint
+        or "user_charge" in file_hint
+    ):
+        summary_priority = 0
+    else:
+        summary_priority = 1
+
     return (
         1 if bill.items else 0,
         _DETAIL_LEVEL_RANK.get(bill.detail_level, 0),
+        summary_priority,
         len(bill.items),
         round_currency(bill.total_paid),
     )
@@ -412,6 +439,18 @@ def _select_preferred_bill(
     return html_bill
 
 
+@dataclass(slots=True)
+class _LinkedBlinkitPDFOutcome:
+    """Result from fetching and parsing a Blinkit invoice URL inside an email."""
+
+    bill: Bill | None
+    error: str | None = None
+    source_url: str | None = None
+    sha256: str | None = None
+    pdf_bytes: bytes | None = None
+    filename: str | None = None
+
+
 async def _try_parse_blinkit_linked_pdf(
     *,
     subject: str,
@@ -420,7 +459,7 @@ async def _try_parse_blinkit_linked_pdf(
     text_content: str | None,
     gmail_message_id: str,
     settings: Settings | None,
-) -> tuple[Bill | None, str | None, str | None, str | None]:
+) -> _LinkedBlinkitPDFOutcome:
     """Resolve Blinkit invoice links in an email, download the PDF, and parse a Bill."""
     fetched_pdf, fetch_err, _ = await fetch_blinkit_invoice_pdf_from_email(
         html_content,
@@ -428,7 +467,7 @@ async def _try_parse_blinkit_linked_pdf(
         settings=settings,
     )
     if fetched_pdf is None:
-        return None, fetch_err, None, None
+        return _LinkedBlinkitPDFOutcome(bill=None, error=fetch_err)
 
     try:
         parsed_result = await parse_pdf_bytes(
@@ -447,15 +486,24 @@ async def _try_parse_blinkit_linked_pdf(
             fetched_pdf.final_url,
             exc,
         )
-        return None, f"Linked Blinkit PDF '{fetched_pdf.filename}': {exc}", fetched_pdf.source_url, fetched_pdf.sha256
+        return _LinkedBlinkitPDFOutcome(
+            bill=None,
+            error=f"Linked Blinkit PDF '{fetched_pdf.filename}': {exc}",
+            source_url=fetched_pdf.source_url,
+            sha256=fetched_pdf.sha256,
+            pdf_bytes=fetched_pdf.pdf_bytes,
+            filename=fetched_pdf.filename,
+        )
 
     linked_bill = parsed_result.bill
     if linked_bill is None:
-        return (
-            None,
-            f"Linked Blinkit PDF '{fetched_pdf.filename}' did not contain recognizable bill data.",
-            fetched_pdf.source_url,
-            fetched_pdf.sha256,
+        return _LinkedBlinkitPDFOutcome(
+            bill=None,
+            error=f"Linked Blinkit PDF '{fetched_pdf.filename}' did not contain recognizable bill data.",
+            source_url=fetched_pdf.source_url,
+            sha256=fetched_pdf.sha256,
+            pdf_bytes=fetched_pdf.pdf_bytes,
+            filename=fetched_pdf.filename,
         )
 
     if not linked_bill.order_ref:
@@ -470,7 +518,14 @@ async def _try_parse_blinkit_linked_pdf(
     linked_bill.metadata["invoice_link_url"] = fetched_pdf.source_url
     linked_bill.metadata["invoice_final_url"] = fetched_pdf.final_url
     linked_bill.metadata["invoice_redirects_followed"] = fetched_pdf.redirects_followed
-    return linked_bill, None, fetched_pdf.source_url, fetched_pdf.sha256
+    return _LinkedBlinkitPDFOutcome(
+        bill=linked_bill,
+        error=None,
+        source_url=fetched_pdf.source_url,
+        sha256=fetched_pdf.sha256,
+        pdf_bytes=fetched_pdf.pdf_bytes,
+        filename=fetched_pdf.filename,
+    )
 
 
 async def _try_parse_email_to_bill(
@@ -531,6 +586,7 @@ async def _try_parse_email_to_bill(
     invoice_link_url: str | None = None
     fetched_pdf_sha256: str | None = None
     link_error: str | None = None
+    linked_outcome: _LinkedBlinkitPDFOutcome | None = None
     if (
         service_slug == ServiceName.BLINKIT.value
         and html_allowed
@@ -539,18 +595,19 @@ async def _try_parse_email_to_bill(
         and bool(html_content or text_content)
         and (pdf_bill is None or pdf_bill.detail_level != DetailLevel.FULL)
     ):
-        linked_bill, link_error, invoice_link_url, fetched_pdf_sha256 = (
-            await _try_parse_blinkit_linked_pdf(
-                subject=subject,
-                received_at=received_at,
-                html_content=html_content,
-                text_content=text_content,
-                gmail_message_id=gmail_message_id,
-                settings=settings,
-            )
+        linked_outcome = await _try_parse_blinkit_linked_pdf(
+            subject=subject,
+            received_at=received_at,
+            html_content=html_content,
+            text_content=text_content,
+            gmail_message_id=gmail_message_id,
+            settings=settings,
         )
-        if linked_bill is not None:
-            pdf_bill = _select_preferred_bill(pdf_bill=linked_bill, html_bill=pdf_bill)
+        link_error = linked_outcome.error
+        invoice_link_url = linked_outcome.source_url
+        fetched_pdf_sha256 = linked_outcome.sha256
+        if linked_outcome.bill is not None:
+            pdf_bill = _select_preferred_bill(pdf_bill=linked_outcome.bill, html_bill=pdf_bill)
 
     html_bill: Bill | None = None
     body_to_parse = html_content or text_content
@@ -610,6 +667,45 @@ async def _try_parse_email_to_bill(
             parsed_bill.total_paid,
         )
 
+    max_pdf_bytes = settings.pdf_max_upload_bytes if settings is not None else 15 * 1024 * 1024
+    primary_sha = extract_sha256_from_raw_ref(parsed_bill.raw_content_ref) or (
+        str(parsed_bill.metadata.get("pdf_sha256") or "").strip().lower() or None
+    )
+    storage_candidates: list[PDFStorageCandidate] = []
+    for att in pdf_attachments:
+        if (
+            att.data
+            and att.data.lstrip().startswith(b"%PDF")
+            and len(att.data) <= max_pdf_bytes
+        ):
+            sha = (att.sha256 or hashlib.sha256(att.data).hexdigest()).strip().lower()
+            storage_candidates.append(
+                PDFStorageCandidate(
+                    original_filename=att.filename,
+                    pdf_bytes=att.data,
+                    sha256=sha,
+                    size_bytes=len(att.data),
+                    source_kind="attachment",
+                    is_primary=bool(primary_sha and sha == primary_sha),
+                )
+            )
+    if linked_outcome is not None and linked_outcome.pdf_bytes and linked_outcome.sha256:
+        linked_sha = linked_outcome.sha256.strip().lower()
+        if len(linked_outcome.pdf_bytes) <= max_pdf_bytes:
+            storage_candidates.append(
+                PDFStorageCandidate(
+                    original_filename=linked_outcome.filename,
+                    pdf_bytes=linked_outcome.pdf_bytes,
+                    sha256=linked_sha,
+                    size_bytes=len(linked_outcome.pdf_bytes),
+                    source_kind="email_link",
+                    source_url=linked_outcome.source_url,
+                    is_primary=bool(primary_sha and linked_sha == primary_sha),
+                )
+            )
+    if storage_candidates:
+        await persist_bill_source_pdfs(parsed_bill, storage_candidates)
+
     saved_bill, created, upgraded = await persist_parsed_bill(
         parsed_bill,
         gmail_message_id=gmail_message_id,
@@ -625,7 +721,7 @@ async def _try_parse_email_to_bill(
 
 
 def _is_bill_upgrade_candidate(bill: Bill | None, email_doc: ProcessedEmail) -> bool:
-    """Return True when an existing Bill has room for richer PDF/item extraction."""
+    """Return True when an existing Bill has room for richer PDF/item extraction, timezone fix, or DB PDF links."""
     if bill is None or bill.is_reviewed:
         return False
     if bill.detail_level != DetailLevel.FULL:
@@ -634,6 +730,26 @@ def _is_bill_upgrade_candidate(bill: Bill | None, email_doc: ProcessedEmail) -> 
         email_doc.has_pdf_attachment
         or email_doc.service_detected == ServiceName.BLINKIT.value
         or bill.source_type != SourceType.PDF
+    ):
+        return True
+    if bill.source_type == SourceType.PDF and bill.parser_version != f"pdf:{PDFBillParser.parser_version}":
+        return True
+    if bill.source_type == SourceType.EMAIL and bill.parser_version != BaseEmailParser.parser_version:
+        return True
+    if (
+        email_doc.has_pdf_attachment
+        or email_doc.fetched_pdf_sha256
+        or bill.source_type == SourceType.PDF
+    ) and not bill.source_pdfs:
+        return True
+    file_hint = (
+        bill.source_file_path
+        or str(bill.metadata.get("pdf_original_filename") or "")
+    ).strip().lower()
+    if (
+        "order_invoice" in file_hint
+        or "restaurant_invoice" in file_hint
+        or "user_charge" in file_hint
     ):
         return True
     return False

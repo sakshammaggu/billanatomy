@@ -800,3 +800,69 @@ async def test_parse_zomato_summary_wrapped_packaging_gold_waiver_and_invoice_su
     assert parsed_invoice.bill is not None
     assert [i.name for i in parsed_invoice.bill.items] == ["Dal Makhani"]
     assert parsed_invoice.bill.detail_level == DetailLevel.FULL
+
+
+async def test_parse_blinkit_merged_hsn_items_delivery_split_and_date_only_precision() -> None:
+    """Blinkit merged PDFs with inline (HSN-...) tags, interleaved Delivery rows, and Annexure tables parse FULL."""
+    blinkit_merged_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Blink Commerce Private Limited"),
+                    (40, 742, "TAX INVOICE"),
+                    (40, 724, "Invoice Date: 2026-12-05"),
+                    (40, 708, "Order Id: 4208871439"),
+                ],
+                tables=[
+                    PDFTableSpec(
+                        top_y=675,
+                        col_widths=[275, 45, 50, 75],
+                        rows=[
+                            ["Description", "Qty", "MRP", "Total"],
+                            ["Farm Fresh Organic Banana (HSN-08039010)", "1", "80.00", "69.00"],
+                            ["Delivery and other charges", "1", "1.53", "1.53"],
+                            ["Amul Gold Full Cream Milk (HSN-04012000)", "2", "80.00", "156.00"],
+                            ["Delivery and other charges", "1", "3.44", "3.44"],
+                            ["Epigamia Greek Yogurt (HSN-04039090)", "1", "140.00", "129.00"],
+                            ["Delivery and other charges", "1", "2.85", "2.85"],
+                            ["Fresh Blueberries Imported (HSN-08104000)", "1", "320.00", "280.00"],
+                            ["Delivery and other charges", "1", "6.18", "6.18"],
+                            ["Total", "", "", "648.00"],
+                        ],
+                    ),
+                    PDFTableSpec(
+                        top_y=410,
+                        col_widths=[140, 80, 100],
+                        rows=[
+                            ["Annexure: Tax Breakup", "Tax Rate", "Amount"],
+                            ["Nature of charge: Goods Supply", "5% GST", "30.19"],
+                            ["Delivery and other charges", "18% GST", "2.14"],
+                        ],
+                    ),
+                ],
+            )
+        ]
+    )
+
+    parsed = await parse_pdf_bytes(
+        blinkit_merged_pdf,
+        filename="RetailForwardOrder_4208871439_merged.pdf",
+        received_at=datetime(2026, 12, 5, 19, 33, tzinfo=timezone.utc),
+    )
+    bill = parsed.bill
+    assert bill is not None
+    assert parsed.detected_service == "blinkit"
+    assert bill.order_ref == "4208871439"
+    assert bill.detail_level == DetailLevel.FULL
+    assert [i.name for i in bill.items] == [
+        "Farm Fresh Organic Banana",
+        "Amul Gold Full Cream Milk",
+        "Epigamia Greek Yogurt",
+        "Fresh Blueberries Imported",
+    ]
+    assert [i.quantity for i in bill.items] == [1, 2, 1, 1]
+    assert bill.items_subtotal == 634.0
+    assert bill.charges.delivery_fee == 14.0
+    assert bill.total_paid == 648.0
+    assert bill.order_date == datetime(2026, 12, 4, 18, 30, tzinfo=timezone.utc)
+    assert bill.metadata.get("order_date_has_time") is False

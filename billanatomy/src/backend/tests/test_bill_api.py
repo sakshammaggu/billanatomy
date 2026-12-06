@@ -10,6 +10,7 @@ import pytest
 from beanie import init_beanie
 from bson import ObjectId
 
+from app.api import bills as bills_api_mod
 from app.config import Settings
 from app.database import DatabaseManager
 from app.main import create_app
@@ -20,10 +21,15 @@ from app.models import (
     BillDiscounts,
     BillItem,
     DetailLevel,
+    EmailAttachmentMeta,
     Merchant,
+    ProcessedEmail,
+    ProcessedEmailStatus,
     SourceType,
+    StoredPDF,
 )
 from tests.fake_mongo import InMemoryAsyncDatabase
+from tests.pdf_fixtures import make_text_pdf
 
 
 @pytest.fixture
@@ -644,3 +650,108 @@ async def test_vertical_stats_across_food_rides_quick_commerce_and_events(
     assert ei["avg_convenience_fee"] == 90.0
     assert ei["spend_by_type"][0]["event_type"] == "movies"
     assert ei["top_venues"][0]["venue"] == "PVR Phoenix IMAX"
+
+
+async def test_uploaded_and_legacy_pdfs_stored_and_served_with_proper_names(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uploaded PDFs persist to StoredPDF with proper filenames and GET /{bill_id}/pdfs/{sha256} serves inline PDFs."""
+    client, _ = bill_api_client
+
+    zomato_pdf = make_text_pdf(
+        [
+            "Zomato Limited",
+            "Order Summary",
+            "Restaurant Name: Truffles",
+            "Order ID: 8914588099",
+            "Order Time: 03 December 2026, 08:04 PM",
+            "1 x All American Cheese Burger    ₹420.00",
+            "Platform fee    ₹10.00",
+            "Total    ₹430.00",
+        ]
+    )
+    upload_resp = await client.post(
+        "/api/bills/upload-pdf",
+        files={"file": ("Order_ID_8914588099.pdf", zomato_pdf, "application/pdf")},
+    )
+    assert upload_resp.status_code == 200
+    uploaded = upload_resp.json()
+    bill_id = uploaded["bill"]["id"]
+    source_pdfs = uploaded["bill"]["source_pdfs"]
+    assert len(source_pdfs) == 1
+    assert source_pdfs[0]["filename"] == "Zomato_Truffles_Order_Summary_8914588099.pdf"
+    assert source_pdfs[0]["label"] == "Order Summary Receipt"
+    sha = source_pdfs[0]["sha256"]
+
+    stored = await StoredPDF.find_one(StoredPDF.sha256 == sha)
+    assert stored is not None
+    assert stored.filename == "Zomato_Truffles_Order_Summary_8914588099.pdf"
+
+    detail_resp = await client.get(f"/api/bills/{bill_id}")
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["order_date_has_time"] is True
+    assert detail_resp.json()["source_pdfs"][0]["sha256"] == sha
+
+    pdf_resp = await client.get(f"/api/bills/{bill_id}/pdfs/{sha}")
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"].startswith("application/pdf")
+    assert "Zomato_Truffles_Order_Summary_8914588099.pdf" in pdf_resp.headers["content-disposition"]
+    assert pdf_resp.content.startswith(b"%PDF")
+
+    # Unrelated digest is rejected cleanly
+    assert (await client.get(f"/api/bills/{bill_id}/pdfs/{'0' * 64}")).status_code == 404
+
+    # Legacy Gmail multi-PDF lazy fetch fallback when StoredPDF was not yet cached
+    att_bytes = make_text_pdf(["User Charge Invoice", "Platform Fee ₹15.00"])
+    import hashlib
+
+    att_sha = hashlib.sha256(att_bytes).hexdigest()
+    legacy_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8905928892",
+        merchant_name="BLR Brewing Co.",
+        order_date=datetime(2026, 12, 1, 14, 25, tzinfo=timezone.utc),
+        total_paid=512.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        source_email_id="msg-legacy-multi",
+        source_file_path="Order_ID_8905928892.pdf",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-legacy-multi",
+        sender="Zomato <noreply@zomato.com>",
+        subject="Your Zomato order",
+        received_at=datetime(2026, 12, 1, 14, 25, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(legacy_bill.id),
+        has_pdf_attachment=True,
+        attachments=[
+            EmailAttachmentMeta(
+                attachment_id="att-fee",
+                filename="User_Charge_Invoice8905928892.pdf",
+                mime_type="application/pdf",
+                size_bytes=len(att_bytes),
+                is_pdf=True,
+                sha256=att_sha,
+            )
+        ],
+    ).insert()
+
+    monkeypatch.setattr(
+        bills_api_mod,
+        "fetch_gmail_attachment_bytes",
+        AsyncMock(return_value=att_bytes),
+    )
+    legacy_detail = (await client.get(f"/api/bills/{legacy_bill.id}")).json()
+    assert len(legacy_detail["source_pdfs"]) == 1
+    assert (
+        legacy_detail["source_pdfs"][0]["filename"]
+        == "Zomato_BLR_Brewing_Co_Platform_Fee_Invoice_8905928892.pdf"
+    )
+    fetched_pdf = await client.get(f"/api/bills/{legacy_bill.id}/pdfs/{att_sha}")
+    assert fetched_pdf.status_code == 200
+    assert fetched_pdf.content == att_bytes
+    assert await StoredPDF.find_one(StoredPDF.sha256 == att_sha) is not None

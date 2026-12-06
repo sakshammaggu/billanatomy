@@ -257,16 +257,43 @@ _DETAIL_RANK: dict[DetailLevel, int] = {
 }
 
 
+def _pdf_source_signature(bill: Bill) -> str:
+    """Return normalized lower-case original/source PDF filename hint for priority checks."""
+    return (
+        bill.source_file_path
+        or str(bill.metadata.get("pdf_original_filename") or "")
+    ).strip().lower()
+
+
+def _is_order_summary_pdf(bill: Bill) -> bool:
+    """Return True if a bill was parsed from an Order_ID master summary receipt."""
+    sig = _pdf_source_signature(bill)
+    return "order_id" in sig or "order_summary" in sig
+
+
+def _is_partial_invoice_pdf(bill: Bill) -> bool:
+    """Return True if a bill was parsed from a partial tax or platform-fee invoice."""
+    sig = _pdf_source_signature(bill)
+    return "order_invoice" in sig or "restaurant_invoice" in sig or "user_charge" in sig
+
+
 def should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
     """Return True when a newly parsed bill offers richer detail, item coverage, or PDF source."""
     if existing.is_reviewed:
         return False
     if not existing.items and candidate.items:
         return True
+    if _is_partial_invoice_pdf(existing) and _is_order_summary_pdf(candidate) and (
+        candidate.items or not existing.items
+    ):
+        return True
+
     existing_rank = _DETAIL_RANK.get(existing.detail_level, 0)
     candidate_rank = _DETAIL_RANK.get(candidate.detail_level, 0)
     if candidate_rank > existing_rank and (
-        len(candidate.items) >= len(existing.items) or not existing.items
+        len(candidate.items) >= len(existing.items)
+        or not existing.items
+        or (candidate_rank == _DETAIL_RANK[DetailLevel.FULL] and bool(candidate.items))
     ):
         return True
     if candidate_rank == existing_rank and len(candidate.items) > len(existing.items):
@@ -282,6 +309,20 @@ def should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
             and candidate.detail_level != DetailLevel.TOTALS_ONLY
         ):
             return True
+
+    has_comparable_or_full = (
+        len(candidate.items) >= len(existing.items)
+        or (candidate_rank == _DETAIL_RANK[DetailLevel.FULL] and bool(candidate.items))
+    )
+    if (
+        candidate_rank >= existing_rank
+        and has_comparable_or_full
+        and (
+            (candidate.source_pdfs and not existing.source_pdfs)
+            or candidate.parser_version != existing.parser_version
+        )
+    ):
+        return True
     return False
 
 
@@ -305,6 +346,8 @@ def apply_bill_upgrade(target: Bill, source: Bill) -> None:
         target.source_email_id = source.source_email_id
     if source.source_file_path is not None:
         target.source_file_path = source.source_file_path
+    if source.source_pdfs:
+        target.source_pdfs = list(source.source_pdfs)
     if source.raw_content_ref is not None:
         target.raw_content_ref = source.raw_content_ref
     target.metadata = {**target.metadata, **source.metadata}

@@ -15,7 +15,7 @@ from app.parsers.base import (
     build_soup,
     clean_text,
     extract_all_inr_amounts,
-    extract_datetime_from_text,
+    extract_datetime_with_precision,
     extract_label_value_pairs,
     extract_order_ref,
     extract_payment_method,
@@ -316,7 +316,7 @@ class UberEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.UBER.value
     vertical: str = Vertical.RIDES.value
-    parser_version: str = "1.0.0"
+    parser_version: str = "1.1.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for transactional Uber trip receipts while filtering promos/OTPs."""
@@ -351,7 +351,7 @@ class UberEmailParser(BaseEmailParser):
         order_ref = extract_order_ref(body_text, _UBER_TRIP_REF_PATTERNS) or extract_order_ref(
             subject, _UBER_TRIP_REF_PATTERNS
         )
-        order_date = extract_datetime_from_text(
+        order_date, order_date_has_time = extract_datetime_with_precision(
             body_text,
             fallback=received_at,
             label_hints=("trip date", "ride date", "date", "issued on"),
@@ -375,6 +375,7 @@ class UberEmailParser(BaseEmailParser):
             "distance_km": route["distance_km"],
             "duration_minutes": route["duration_minutes"],
             "driver_name": route["driver_name"],
+            "order_date_has_time": order_date_has_time,
         }
 
         return self.build_bill(

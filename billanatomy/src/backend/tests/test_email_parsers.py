@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from app.models.enums import DetailLevel, SourceType
+from app.parsers.base import extract_datetime_with_precision
 from app.parsers.blinkit import BlinkitEmailParser
 from app.parsers.district import DistrictEmailParser
 from app.parsers.uber import UberEmailParser
@@ -450,3 +451,33 @@ async def test_tax_deduplication_subject_order_ref_and_district_dining() -> None
     assert dining_bill.metadata["event_type"] == "dining"
     assert dining_bill.charges.convenience_fee == 40.0
     assert dining_bill.detail_level == DetailLevel.FULL
+
+
+async def test_ist_timestamp_normalization_and_date_only_precision() -> None:
+    """Naive Indian timestamps default to IST->UTC and date-only receipts flag precision cleanly."""
+    # Naive receipt clock time without explicit 'IST' suffix must convert from IST (UTC+05:30) to UTC
+    dt_naive, has_time_naive = extract_datetime_with_precision(
+        "Order Time: 03 December 2026, 08:04 PM\nCustomer Name: Saksham",
+        fallback=datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc),
+        label_hints=("order time", "order date"),
+    )
+    assert has_time_naive is True
+    assert dt_naive == datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc)
+
+    # Date-only invoice on a different IST day than the email timestamp preserves midnight IST & marks has_time=False
+    dt_date_only, has_time_date_only = extract_datetime_with_precision(
+        "Invoice Date: 2026-12-05\nOrder Id: 4208871439",
+        fallback=datetime(2026, 12, 5, 19, 33, tzinfo=timezone.utc),  # 2026-12-06 01:03 IST
+        label_hints=("invoice date", "order date"),
+    )
+    assert has_time_date_only is False
+    assert dt_date_only == datetime(2026, 12, 4, 18, 30, tzinfo=timezone.utc)
+
+    # Date-only receipt on the SAME IST calendar day keeps the fallback clock time & marks has_time=True
+    dt_same_day, has_time_same_day = extract_datetime_with_precision(
+        "Invoice Date: 2026-12-03",
+        fallback=datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc),
+        label_hints=("invoice date", "order date"),
+    )
+    assert has_time_same_day is True
+    assert dt_same_day == datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc)

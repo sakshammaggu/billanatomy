@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from pydantic import ValidationError
 from pymongo.errors import DuplicateKeyError
 
@@ -15,6 +17,8 @@ from app.models.bill import BillFields
 from app.models.catalog import get_service_definition
 from app.models.common import parse_filter_datetime
 from app.models.enums import DetailLevel, SourceType
+from app.models.processed_email import ProcessedEmail
+from app.models.stored_pdf import StoredPDF
 from app.parsers.pdf_parser import (
     InvalidPDFError,
     PDFEncryptedError,
@@ -60,6 +64,14 @@ from app.services.bill_stats import (
     get_ratings_stats,
     get_timeline_stats,
     get_vertical_stats,
+)
+from app.services.gmail import fetch_gmail_attachment_bytes
+from app.services.pdf_storage import (
+    PDFStorageCandidate,
+    build_legacy_source_pdfs,
+    extract_sha256_from_raw_ref,
+    persist_bill_source_pdfs,
+    store_pdf_blob,
 )
 
 router = APIRouter(prefix="/bills", tags=["bills"])
@@ -310,6 +322,19 @@ async def upload_pdf_bill(
             preview=preview,
         )
 
+    await persist_bill_source_pdfs(
+        parsed_bill,
+        [
+            PDFStorageCandidate(
+                original_filename=safe_filename,
+                pdf_bytes=pdf_bytes,
+                sha256=parsed_result.sha256,
+                size_bytes=len(pdf_bytes),
+                source_kind="upload",
+                is_primary=True,
+            )
+        ],
+    )
     saved_bill, created, upgraded = await persist_parsed_bill(parsed_bill)
     bill_dto = BillResponse.from_bill(saved_bill)
 
@@ -552,7 +577,127 @@ async def get_bill_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Bill not found.",
         )
+    if not bill.source_pdfs:
+        legacy_pdfs = await build_legacy_source_pdfs(bill)
+        if legacy_pdfs:
+            bill.source_pdfs = legacy_pdfs
     return BillResponse.from_bill(bill)
+
+
+def _safe_inline_pdf_filename(raw_name: str | None) -> str:
+    """Sanitize Content-Disposition inline filename while keeping clean ASCII slug structure."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (raw_name or "").strip()).strip("._")
+    if not cleaned:
+        return "invoice.pdf"
+    if not cleaned.lower().endswith(".pdf"):
+        cleaned = f"{cleaned}.pdf"
+    return cleaned[:160]
+
+
+@router.get(
+    "/{bill_id}/pdfs/{sha256}",
+    summary="View or download a PDF attached to a bill from MongoDB",
+)
+async def get_bill_pdf_endpoint(
+    bill_id: str,
+    sha256: str,
+    settings: Settings = Depends(get_settings),
+    manager: DatabaseManager = Depends(get_db_manager),
+) -> Response:
+    """Serve stored PDF bytes associated with the bill (falling back to Gmail attachment fetch)."""
+    await require_db_ready(settings, manager)
+    bill = await get_bill_by_id(bill_id)
+    if bill is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Bill not found.",
+        )
+
+    digest = sha256.strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid PDF digest.",
+        )
+
+    entries = list(bill.source_pdfs) if bill.source_pdfs else await build_legacy_source_pdfs(bill)
+    matched_entry = next((entry for entry in entries if entry.sha256.lower() == digest), None)
+
+    known_digests: set[str] = {entry.sha256.lower() for entry in entries}
+    raw_ref_sha = extract_sha256_from_raw_ref(bill.raw_content_ref)
+    if raw_ref_sha:
+        known_digests.add(raw_ref_sha)
+    meta_sha = str(bill.metadata.get("pdf_sha256") or "").strip().lower()
+    if meta_sha:
+        known_digests.add(meta_sha)
+
+    processed_email: ProcessedEmail | None = None
+    if bill.source_email_id:
+        processed_email = await ProcessedEmail.find_one(
+            ProcessedEmail.gmail_message_id == bill.source_email_id
+        )
+        if processed_email is not None:
+            for att in processed_email.attachments:
+                if att.is_pdf and att.sha256:
+                    known_digests.add(att.sha256.lower())
+            if processed_email.fetched_pdf_sha256:
+                known_digests.add(processed_email.fetched_pdf_sha256.lower())
+
+    if digest not in known_digests:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="PDF is not linked to this bill.",
+        )
+
+    preferred_name = (
+        matched_entry.filename
+        if matched_entry is not None
+        else (bill.metadata.get("pdf_filename") or bill.source_file_path)
+    )
+    stored = await StoredPDF.find_one(StoredPDF.sha256 == digest)
+
+    if stored is None and processed_email is not None:
+        att_match = next(
+            (
+                att
+                for att in processed_email.attachments
+                if att.is_pdf and att.sha256 and att.sha256.lower() == digest and att.attachment_id
+            ),
+            None,
+        )
+        if att_match is not None and att_match.attachment_id:
+            try:
+                raw_bytes = await fetch_gmail_attachment_bytes(
+                    processed_email.gmail_message_id,
+                    att_match.attachment_id,
+                    settings=settings,
+                )
+            except Exception:
+                raw_bytes = None
+            if raw_bytes:
+                stored = await store_pdf_blob(
+                    pdf_bytes=raw_bytes,
+                    sha256=digest,
+                    filename=str(preferred_name or att_match.filename or "invoice.pdf"),
+                    original_filename=att_match.filename,
+                    source_service=bill.source_service,
+                )
+
+    if stored is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="PDF file content is not cached in database yet; run Full Re-sync in Settings to store it.",
+        )
+
+    dl_filename = _safe_inline_pdf_filename(str(preferred_name or stored.filename))
+    return Response(
+        content=bytes(stored.content),
+        media_type=stored.mime_type or "application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{dl_filename}"',
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
 
 
 @router.patch(

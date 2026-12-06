@@ -28,6 +28,7 @@ from app.models import (
     ProcessedEmail,
     ProcessedEmailStatus,
     SourceType,
+    StoredPDF,
     SyncState,
     SyncStatus,
 )
@@ -1513,3 +1514,150 @@ async def test_sync_prefers_itemized_zomato_over_fee_invoice_upgrades_and_drains
     assert blinkit_bill.detail_level == DetailLevel.FULL
     assert blinkit_bill.total_paid == 54.0
     assert [i.name for i in blinkit_bill.items] == ["Farm Fresh Banana"]
+
+
+async def test_sync_prefers_order_id_over_higher_pre_coupon_order_invoice_and_stores_all_pdfs(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync upgrades Order_Invoice (pre-coupon, no time) to Order_ID (IST time, post-coupon) and stores all PDFs."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    order_invoice_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "Restaurant Name: BLR Brewing Co.",
+            "Order ID: 8905928892",
+            "Invoice Date: 01/12/2026",
+            "1 x Classic Fries    ₹250.00",
+            "1 x Brewed Ginger Ale    ₹200.00",
+            "Taxes    ₹22.50",
+            "Total    ₹472.50",
+        ]
+    )
+    order_summary_pdf = make_text_pdf(
+        [
+            "Zomato Limited",
+            "Order Summary",
+            "Restaurant Name: BLR Brewing Co.",
+            "Order ID: 8905928892",
+            "Order Time: 01 December 2026, 07:55 PM",
+            "1 x Classic Fries    ₹250.00",
+            "1 x Brewed Ginger Ale    ₹200.00",
+            "Taxes    ₹22.50",
+            "Platform fee    ₹10.00",
+            "Coupon - (BREW50)    (₹50.00)",
+            "Total    ₹432.50",
+        ]
+    )
+    fee_invoice_pdf = make_text_pdf(
+        [
+            "Zomato Limited",
+            "Tax Invoice (User Charges)",
+            "Order ID: 8905928892",
+            "Platform fee    ₹10.00",
+            "Grand Total    ₹10.00",
+        ]
+    )
+
+    # Seed an older bill poisoned by Order_Invoice (higher pre-coupon total_paid, 00:00 IST date-only)
+    legacy_invoice_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8905928892",
+        merchant_name="BLR Brewing Co.",
+        order_date=datetime(2026, 11, 30, 18, 30, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Classic Fries", quantity=1, unit_price=250.0, line_total=250.0),
+            BillItem(name="Brewed Ginger Ale", quantity=1, unit_price=200.0, line_total=200.0),
+        ],
+        charges=BillCharges(taxes=22.5),
+        total_paid=472.5,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        source_email_id="msg-blr-multi",
+        source_file_path="Order_Invoice8905928892.pdf",
+        parser_version="pdf:1.0.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-blr-multi",
+        sender="Zomato Order <noreply@zomato.com>",
+        subject="Your Zomato order from BLR Brewing Co.",
+        received_at=datetime(2026, 12, 1, 14, 28, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(legacy_invoice_bill.id),
+        has_pdf_attachment=True,
+    ).insert()
+
+    msg = {
+        "id": "msg-blr-multi",
+        "threadId": "thr-blr",
+        "historyId": "9900",
+        "internalDate": str(int(datetime(2026, 12, 1, 14, 28, tzinfo=timezone.utc).timestamp() * 1000)),
+        "snippet": "Your Zomato order",
+        "payload": {
+            "headers": [
+                {"name": "From", "value": "Zomato Order <noreply@zomato.com>"},
+                {"name": "Subject", "value": "Your Zomato order from BLR Brewing Co."},
+                {"name": "Date", "value": "Tue, 01 Dec 2026 14:28:00 +0000"},
+            ],
+            "parts": [
+                {
+                    "mimeType": "text/html",
+                    "body": {"data": base64.urlsafe_b64encode(b"<html><body>BLR</body></html>").decode("ascii")},
+                },
+                {
+                    "filename": "Order_Invoice8905928892.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-blr-inv", "size": len(order_invoice_pdf)},
+                },
+                {
+                    "filename": "User_Charge_Invoice8905928892.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-blr-fee", "size": len(fee_invoice_pdf)},
+                },
+                {
+                    "filename": "Order_ID_8905928892.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-blr-sum", "size": len(order_summary_pdf)},
+                },
+            ],
+        },
+    }
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9910",
+        initial_ids=["msg-blr-multi"],
+        messages={"msg-blr-multi": msg},
+        attachments={
+            ("msg-blr-multi", "att-blr-inv"): order_invoice_pdf,
+            ("msg-blr-multi", "att-blr-fee"): fee_invoice_pdf,
+            ("msg-blr-multi", "att-blr-sum"): order_summary_pdf,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "upgrade_incomplete": True, "max_results": 20},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["summary"]["bills_upgraded"] == 1
+
+    upgraded = await Bill.get(legacy_invoice_bill.id)
+    assert upgraded is not None
+    assert upgraded.total_paid == 432.5
+    assert upgraded.discounts.coupon_code == "BREW50"
+    assert upgraded.discounts.coupon_discount == 50.0
+    # 07:55 PM IST == 14:25 UTC
+    assert upgraded.order_date == datetime(2026, 12, 1, 14, 25, tzinfo=timezone.utc)
+    assert upgraded.metadata.get("order_date_has_time") is True
+    assert len(upgraded.source_pdfs) == 3
+    assert [p.filename for p in upgraded.source_pdfs] == [
+        "Zomato_BLR_Brewing_Co_Order_Summary_8905928892.pdf",
+        "Zomato_BLR_Brewing_Co_Restaurant_Invoice_8905928892.pdf",
+        "Zomato_BLR_Brewing_Co_Platform_Fee_Invoice_8905928892.pdf",
+    ]
+    assert await StoredPDF.count() == 3

@@ -16,7 +16,7 @@ from app.parsers.base import (
     build_soup,
     clean_text,
     decode_rfc2047,
-    extract_datetime_from_text,
+    extract_datetime_with_precision,
     extract_label_value_pairs,
     extract_order_items,
     extract_order_ref,
@@ -269,7 +269,7 @@ class BlinkitEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.BLINKIT.value
     vertical: str = Vertical.QUICK_COMMERCE.value
-    parser_version: str = "1.0.0"
+    parser_version: str = "1.1.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for Blinkit transactional receipt/invoice emails or forwarded Blinkit invoice subjects."""
@@ -319,7 +319,7 @@ class BlinkitEmailParser(BaseEmailParser):
         order_ref = extract_order_ref(body_text, _BLINKIT_ORDER_REF_PATTERNS) or extract_order_ref(
             subject, _BLINKIT_ORDER_REF_PATTERNS
         )
-        order_date = extract_datetime_from_text(
+        order_date, order_date_has_time = extract_datetime_with_precision(
             body_text,
             fallback=received_at,
             label_hints=("order date", "ordered on", "invoice date", "delivered on", "date"),
@@ -339,6 +339,7 @@ class BlinkitEmailParser(BaseEmailParser):
             "item_total_reported": financials.reported_item_total,
             "mrp_savings": financials.savings_callout,
             "inclusive_tax_breakup": financials.inclusive_tax_breakup,
+            "order_date_has_time": order_date_has_time,
         }
 
         return self.build_bill(
