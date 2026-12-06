@@ -646,3 +646,293 @@ async def test_upload_pdf_endpoint_validates_inputs_sizes_and_errors(
         files={"file": ("terms.pdf", non_bill, "application/pdf")},
     )
     assert non_bill_resp.status_code == 422
+
+
+async def test_parse_split_two_page_blinkit_gst_pdf_with_total_rows() -> None:
+    """Two-page Blinkit GST PDF (goods + service fee tax invoices) excludes Total rows and reconciles FULL."""
+    page1 = PDFPageSpec(
+        text_lines=[
+            (40, 755, "Tax Invoice - Goods"),
+            (40, 735, "Sold by: Blink Commerce Private Limited"),
+            (40, 715, "Dark Store: Koramangala Hub"),
+            (40, 695, "Order ID: BLK-SPLIT-801    Invoice Date: 05 Dec 2026, 04:15 PM IST"),
+        ],
+        tables=[
+            PDFTableSpec(
+                top_y=660,
+                col_widths=[30, 200, 45, 70, 80],
+                rows=[
+                    ["Sr", "Item Description", "Qty", "Rate", "Amount"],
+                    ["1", "Amul Gold Milk 1L", "2", "68.00", "136.00"],
+                    ["2", "Farm Eggs Pack of 6", "1", "104.00", "104.00"],
+                    ["", "Total", "3", "", "₹240.00"],
+                ],
+            )
+        ],
+    )
+    page2 = PDFPageSpec(
+        text_lines=[
+            (40, 755, "Tax Invoice - Services (Blink Commerce)"),
+            (40, 735, "Order ID: BLK-SPLIT-801"),
+        ],
+        tables=[
+            PDFTableSpec(
+                top_y=680,
+                col_widths=[260, 120],
+                rows=[
+                    ["Particulars", "Total"],
+                    ["Handling Charge", "₹9.00"],
+                    ["Delivery Charge", "₹20.00"],
+                    ["Total Invoice Value", "₹29.00"],
+                ],
+            )
+        ],
+    )
+    pdf_bytes = build_pdf_bytes([page1, page2])
+    result = await parse_pdf_bytes(pdf_bytes, filename="blinkit_split.pdf")
+
+    assert result.detected_service == "blinkit"
+    assert result.detected_vertical == "quick_commerce"
+    bill = result.bill
+    assert bill is not None
+    assert bill.order_ref == "BLK-SPLIT-801"
+    assert bill.merchant_name == "Blinkit - Koramangala Hub"
+    assert len(bill.items) == 2
+    assert [i.name for i in bill.items] == ["Amul Gold Milk 1L", "Farm Eggs Pack of 6"]
+    assert bill.items_subtotal == 240.0
+    assert bill.charges.handling_fee == 9.0
+    assert bill.charges.delivery_fee == 20.0
+    assert bill.total_paid == 269.0
+    assert bill.detail_level == DetailLevel.FULL
+
+
+async def test_parse_zomato_summary_wrapped_packaging_gold_waiver_and_invoice_summary_row(
+    pdf_db: InMemoryAsyncDatabase,
+) -> None:
+    """Real Zomato Order_ID receipts handle wrapped packaging charges, Gold waivers, and delivery subtotals."""
+    _ = pdf_db
+    summary_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Zomato Food Order: Summary and Receipt"),
+                    (40, 740, "Order ID: 8914588037"),
+                    (40, 725, "Order Time: 03 December 2026, 08:04 PM"),
+                    (40, 710, "Restaurant Name: Anand Sweets And Savouries"),
+                    (40, 685, "Item"),
+                    (250, 685, "Quantity"),
+                    (330, 685, "Unit Price"),
+                    (420, 685, "Total Price"),
+                    (40, 668, "Dal Makhani"),
+                    (260, 668, "1"),
+                    (335, 668, "₹330"),
+                    (425, 668, "₹330"),
+                    (40, 650, "Moong Burfi"),
+                    (260, 650, "1"),
+                    (335, 650, "₹220"),
+                    (425, 650, "₹220"),
+                    (320, 625, "Taxes"),
+                    (425, 625, "₹30.00"),
+                    (240, 608, "Restaurant Packaging Charges"),
+                    (425, 594, "₹15"),
+                    (210, 580, "This is decided and charged by the restaurant"),
+                    (250, 564, "Delivery charge subtotal"),
+                    (425, 564, "₹54"),
+                    (250, 548, "Donate ₹4 to Feeding India"),
+                    (425, 548, "₹4"),
+                    (300, 532, "Platform fee"),
+                    (425, 532, "₹14.99"),
+                    (245, 516, "Free Delivery with Gold"),
+                    (422, 516, "(₹54)"),
+                    (280, 500, "Coupon - (GET75)"),
+                    (422, 500, "(₹75)"),
+                    (330, 480, "Total"),
+                    (420, 480, "₹538.99"),
+                    (40, 460, "Paid via UPI"),
+                ]
+            )
+        ]
+    )
+    parsed_summary = await parse_pdf_bytes(summary_pdf, filename="Order_ID_8914588037.pdf")
+    bill = parsed_summary.bill
+    assert bill is not None
+    assert parsed_summary.detected_service == "zomato"
+    assert bill.merchant_name == "Anand Sweets And Savouries"
+    assert [i.name for i in bill.items] == ["Dal Makhani", "Moong Burfi"]
+    assert bill.charges.packaging_fee == 15.0
+    assert bill.charges.delivery_fee == 0.0
+    assert bill.charges.platform_fee == 14.99
+    assert bill.charges.taxes == 30.0
+    assert bill.charges.other_charges == 4.0
+    assert bill.discounts.coupon_code == "GET75"
+    assert bill.discounts.coupon_discount == 75.0
+    assert bill.total_paid == 538.99
+    assert bill.detail_level == DetailLevel.FULL
+    assert bill.metadata.get("item_total_reported") is None
+
+    # Order_Invoice tables containing "Item(s) Total" summary rows must never emit bogus items
+    invoice_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 755, "Tax Invoice"),
+                    (40, 735, "For ETERNAL LIMITED (FORMERLY KNOWN AS ZOMATO LIMITED)"),
+                    (40, 715, "Restaurant Name: Anand Sweets And Savouries"),
+                    (40, 695, "Order ID: 8914588037"),
+                    (40, 560, "Amount of INR 346.50 settled digitally against Order ID 8914588037."),
+                ],
+                tables=[
+                    PDFTableSpec(
+                        top_y=660,
+                        col_widths=[180, 90, 90],
+                        rows=[
+                            ["Particulars", "Net value", "Total"],
+                            ["1 x Dal Makhani", "330.00", "346.50"],
+                            ["Item(s) Total", "330.00", "346.50"],
+                            ["Total Value", "330.00", "346.50"],
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+    parsed_invoice = await parse_pdf_bytes(invoice_pdf, filename="Order_Invoice8914588037.pdf")
+    assert parsed_invoice.bill is not None
+    assert [i.name for i in parsed_invoice.bill.items] == ["Dal Makhani"]
+    assert parsed_invoice.bill.detail_level == DetailLevel.FULL
+
+
+async def test_parse_blinkit_merged_hsn_items_delivery_split_and_date_only_precision() -> None:
+    """Blinkit merged PDFs with inline (HSN-...) tags, interleaved Delivery rows, and Annexure tables parse FULL."""
+    blinkit_merged_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Blink Commerce Private Limited"),
+                    (40, 742, "TAX INVOICE"),
+                    (40, 724, "Invoice Date: 2026-12-05"),
+                    (40, 708, "Order Id: 4208871439"),
+                ],
+                tables=[
+                    PDFTableSpec(
+                        top_y=675,
+                        col_widths=[275, 45, 50, 75],
+                        rows=[
+                            ["Description", "Qty", "MRP", "Total"],
+                            ["Farm Fresh Organic Banana (HSN-08039010)", "1", "80.00", "69.00"],
+                            ["Delivery and other charges", "1", "1.53", "1.53"],
+                            ["Amul Gold Full Cream Milk (HSN-04012000)", "2", "80.00", "156.00"],
+                            ["Delivery and other charges", "1", "3.44", "3.44"],
+                            ["Epigamia Greek Yogurt (HSN-04039090)", "1", "140.00", "129.00"],
+                            ["Delivery and other charges", "1", "2.85", "2.85"],
+                            ["Fresh Blueberries Imported (HSN-08104000)", "1", "320.00", "280.00"],
+                            ["Delivery and other charges", "1", "6.18", "6.18"],
+                            ["Total", "", "", "648.00"],
+                        ],
+                    ),
+                    PDFTableSpec(
+                        top_y=410,
+                        col_widths=[140, 80, 100],
+                        rows=[
+                            ["Annexure: Tax Breakup", "Tax Rate", "Amount"],
+                            ["Nature of charge: Goods Supply", "5% GST", "30.19"],
+                            ["Delivery and other charges", "18% GST", "2.14"],
+                        ],
+                    ),
+                ],
+            )
+        ]
+    )
+
+    parsed = await parse_pdf_bytes(
+        blinkit_merged_pdf,
+        filename="RetailForwardOrder_4208871439_merged.pdf",
+        received_at=datetime(2026, 12, 5, 19, 33, tzinfo=timezone.utc),
+    )
+    bill = parsed.bill
+    assert bill is not None
+    assert parsed.detected_service == "blinkit"
+    assert bill.order_ref == "4208871439"
+    assert bill.detail_level == DetailLevel.FULL
+    assert [i.name for i in bill.items] == [
+        "Farm Fresh Organic Banana",
+        "Amul Gold Full Cream Milk",
+        "Epigamia Greek Yogurt",
+        "Fresh Blueberries Imported",
+    ]
+    assert [i.quantity for i in bill.items] == [1, 2, 1, 1]
+    assert bill.items_subtotal == 634.0
+    assert bill.charges.delivery_fee == 14.0
+    assert bill.total_paid == 648.0
+    assert bill.order_date == datetime(2026, 12, 4, 18, 30, tzinfo=timezone.utc)
+    assert bill.metadata.get("order_date_has_time") is False
+
+
+async def test_parse_district_bill_summary_and_ticketnew_charges_invoice_pdfs() -> None:
+    """District bill-summary and Orbgen/Ticketnew Charges Invoice PDFs identify cleanly as district FULL."""
+    bill_summary_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Order Summary and Receipt"),
+                    (40, 742, "ORDER ID"),
+                    (40, 728, "10000088485596"),
+                    (40, 710, "MOVIE & SHOWTIME"),
+                    (40, 694, "Ramayana (U · Hindi · IMAX 3D)"),
+                    (40, 676, "Movie Theatre: PVR Nexus, Bengaluru"),
+                    (40, 650, "Particulars          Quantity    Total (INR)"),
+                    (40, 634, "Movie Ticket         1           ₹1500.00"),
+                    (40, 618, "Booking Fee          1           ₹88.50"),
+                    (40, 602, "Total                            ₹1588.50"),
+                    (40, 586, "Includes Tax                     ₹13.50"),
+                    (40, 560, "Write to us at feedback@district.in"),
+                ]
+            )
+        ]
+    )
+    parsed_sum = await parse_pdf_bytes(
+        bill_summary_pdf,
+        filename="bill-summary-10000088485596.pdf",
+        received_at=datetime(2026, 11, 9, 20, 32, 30, tzinfo=timezone.utc),
+    )
+    assert parsed_sum.detected_service == "district"
+    sum_bill = parsed_sum.bill
+    assert sum_bill is not None
+    assert sum_bill.detail_level == DetailLevel.FULL
+    assert sum_bill.merchant_name == "Ramayana"
+    assert sum_bill.total_paid == 1588.5
+    assert sum_bill.charges.convenience_fee == 88.5
+    assert sum_bill.charges.taxes == 0.0
+    assert sum_bill.metadata["district_order_id"] == "10000088485596"
+
+    charges_invoice_pdf = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Tax Invoice"),
+                    (40, 742, "ORBGEN TECHNOLOGIES PRIVATE LIMITED"),
+                    (40, 724, "Order ID: 10000088485596"),
+                    (40, 708, "Booking ID: TUAUDVV"),
+                    (40, 692, "Cinema Name & Address: PVR Nexus, Bengaluru"),
+                    (40, 640, "Booking Charge       998599   1   ₹75.00"),
+                    (40, 624, "SubTotal                          ₹75.00"),
+                    (40, 608, "Integrated Goods and Service Tax @18%   ₹13.50"),
+                    (40, 592, "Grand Total                       ₹88.50"),
+                ]
+            )
+        ]
+    )
+    parsed_chg = await parse_pdf_bytes(
+        charges_invoice_pdf,
+        filename="Charges Invoice - Order 10000088485596 - Ticketnew.pdf",
+        received_at=datetime(2026, 11, 9, 20, 32, 28, tzinfo=timezone.utc),
+    )
+    assert parsed_chg.detected_service == "district"
+    chg_bill = parsed_chg.bill
+    assert chg_bill is not None
+    assert chg_bill.detail_level == DetailLevel.FULL
+    assert chg_bill.charges.convenience_fee == 75.0
+    assert chg_bill.charges.taxes == 13.5
+    assert chg_bill.total_paid == 88.5
+    assert chg_bill.metadata["is_partial_charges_invoice"] is True
+    assert chg_bill.metadata["booking_id"] == "TUAUDVV"

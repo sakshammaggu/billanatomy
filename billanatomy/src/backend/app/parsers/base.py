@@ -143,21 +143,23 @@ DEFAULT_RECEIPT_SUBJECT_KEYWORDS: tuple[str, ...] = (
 )
 
 NON_ITEM_LABEL_RE = re.compile(
-    r"\b(?:"
-    r"item(?:s)?\s*(?:total|bill|sub[\s-]*total)|food\s*total|cart\s*total|product\s*total|ticket(?:s)?\s*total|"
-    r"total\s*mrp|sub[\s-]*total|grand\s*total|bill\s*total|order\s*total|"
+    r"(?:^total(?:\s*\([^)]*\))?$|^(?:invoice|total)\s+(?:value|amount|invoice\s+value)$|\b(?:"
+    r"item(?:\(s\)|s)?\s*(?:total|bill|sub[\s-]*total)|food\s*total|cart\s*total|product\s*total|ticket(?:s)?\s*total|"
+    r"total\s*mrp|sub[\s-]*total|grand\s*total|bill\s*total|order\s*total|invoice\s*total|total\s*invoice\s*value|"
     r"net\s*(?:amount|payable|total)|total\s*(?:paid|payable|amount|bill|charges?|savings?|discount|tax(?:es)?)|"
     r"amount\s*(?:paid|payable|charged|due)|to\s*pay|paid\s*(?:via|using|with|by)|"
-    r"delivery\s*(?:charge|fee|partner)|platform\s*(?:fee|charge)|handling\s*(?:fee|charge)|"
+    r"delivery\s*(?:(?:and|&)\s+other\s+)?(?:charges?|fee|partner)|platform\s*(?:fee|charge)|handling\s*(?:fee|charge)|"
     r"small\s*cart|low\s*cart|packaging|packing\s*charge|bag\s*fee|"
     r"surge|rain\s*(?:fee|surge)|high\s*demand|convenience\s*(?:fee|charge)|"
     r"booking\s*fee|internet\s*handling|shipping|gst|cgst|sgst|igst|utgst|vat|"
     r"tax(?:es)?|tip|donation|feeding\s*india|promo(?:tion)?|coupon|discount|"
     r"cashback|you\s*saved|savings|credits|wallet|uber\s*cash|zomato\s*(?:pay|gold|pro|credits)|"
     r"round(?:ing|\s*off)|order\s*(?:id|no|number|date|time)|invoice\s*(?:id|no|number|date)|"
-    r"booking\s*(?:id|no)|trip\s*(?:id|no)|gstin|fssai|hsn|sac|"
+    r"booking\s*(?:id|no|charge)|trip\s*(?:id|no)|transaction\s*id|payment\s*(?:details?|method|mode|status)|"
+    r"(?:samsung|google|amazon)\s*pay(?:\s+upi)?|\bgpay\b|\bphonepe\b|\bpaytm\b|\bbhim\s+upi\b|\bupi\b|"
+    r"\b(?:credit|debit)\s+card\b|net\s*banking|gstin|fssai|(?:hsn|sac)\s*(?:code|no\.?|number|:)|^(?:hsn|sac)$|"
     r"delivered\s*(?:to|at|from)|ordered\s*(?:from|on|at)|bill\s*to|ship\s*to|customer|phone|mobile|address"
-    r")\b",
+    r")\b)",
     re.IGNORECASE,
 )
 _ITEM_HEADER_CELL_RE = re.compile(
@@ -518,13 +520,18 @@ def extract_label_value_pairs(
     return pairs
 
 
-def extract_datetime_from_text(
+_EXPLICIT_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
+_EXPLICIT_UTC_SUFFIX_RE = re.compile(r"\b(?:UTC|GMT)\b", re.IGNORECASE)
+
+
+def extract_datetime_with_precision(
     text: str,
     *,
     fallback: datetime,
     label_hints: tuple[str, ...] = (),
-) -> datetime:
-    """Parse an order/booking/trip timestamp from receipt text, normalizing to UTC."""
+    default_timezone: timezone = _IST_TIMEZONE,
+) -> tuple[datetime, bool]:
+    """Parse an order/booking/trip timestamp to UTC and report whether a clock time was present."""
     normalized_fallback = ensure_utc(fallback)
     lines = [clean_text(line) for line in text.splitlines() if clean_text(line)]
 
@@ -538,11 +545,15 @@ def extract_datetime_from_text(
             search_scopes.append("\n".join(hinted_lines))
     search_scopes.append(clean_text(text))
 
+    date_only_fallback: datetime | None = None
+
     for scope in search_scopes:
         for pattern, dayfirst in _DATE_CANDIDATE_PATTERNS:
             for match in pattern.finditer(scope):
                 candidate = match.group(0)
+                has_time = bool(_EXPLICIT_TIME_RE.search(candidate))
                 has_ist = bool(_IST_SUFFIX_RE.search(candidate))
+                has_utc = bool(_EXPLICIT_UTC_SUFFIX_RE.search(candidate))
                 cleaned_candidate = _IST_SUFFIX_RE.sub("", candidate)
                 cleaned_candidate = _DATE_CLEAN_AT_RE.sub(" ", cleaned_candidate).strip(" ,")
                 try:
@@ -551,11 +562,45 @@ def extract_datetime_from_text(
                     continue
                 if not (2015 <= parsed.year <= 2035):
                     continue
-                if parsed.tzinfo is None and has_ist:
-                    parsed = parsed.replace(tzinfo=_IST_TIMEZONE)
-                return ensure_utc(parsed)
+                if parsed.tzinfo is None:
+                    if has_utc:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    elif has_ist or default_timezone is not None:
+                        parsed = parsed.replace(tzinfo=default_timezone)
+                utc_dt = ensure_utc(parsed)
+                if has_time:
+                    return utc_dt, True
+                if date_only_fallback is None:
+                    date_only_fallback = ensure_utc(
+                        parsed.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=default_timezone)
+                    )
 
-    return normalized_fallback
+    if date_only_fallback is not None:
+        fallback_ist = normalized_fallback.astimezone(_IST_TIMEZONE)
+        target_ist = date_only_fallback.astimezone(_IST_TIMEZONE)
+        if (
+            fallback_ist.date() == target_ist.date()
+            and (fallback_ist.hour != 0 or fallback_ist.minute != 0 or fallback_ist.second != 0)
+        ):
+            return normalized_fallback, True
+        return date_only_fallback, False
+
+    return normalized_fallback, True
+
+
+def extract_datetime_from_text(
+    text: str,
+    *,
+    fallback: datetime,
+    label_hints: tuple[str, ...] = (),
+) -> datetime:
+    """Parse an order/booking/trip timestamp from receipt text, normalizing naive Indian timestamps to UTC."""
+    dt, _ = extract_datetime_with_precision(
+        text,
+        fallback=fallback,
+        label_hints=label_hints,
+    )
+    return dt
 
 
 def extract_order_ref(
@@ -573,7 +618,7 @@ def extract_order_ref(
         if not match:
             continue
         ref = match.group(1).strip(" .,:;#-")
-        if ref and len(ref) >= 3 and ref.lower() not in {"id", "no", "number", "date", "total"}:
+        if ref and len(ref) >= 3 and ref.lower() not in {"id", "no", "number", "date", "total", "ticketing", "platform", "summary", "invoice", "receipt", "details", "confirmed"}:
             return ref
     return None
 
@@ -856,7 +901,7 @@ _COUPON_CODE_RE = re.compile(
 )
 _COUPON_STOPWORDS = frozenset({"INR", "FREE", "PROMO", "COUPON", "DISCOUNT", "CODE", "OFF", "APPLIED", "GST"})
 _SAVINGS_CALLOUT_RE = re.compile(r"\b(?:you\s+saved|total\s+savings|mrp\s+savings|savings\s+on)\b", re.IGNORECASE)
-_INCLUSIVE_TAX_RE = re.compile(r"\b(?:incl\.?|inclusive|included\s+in|tax\s+breakup|gst\s+breakup|gst\s+summary)\b", re.IGNORECASE)
+_INCLUSIVE_TAX_RE = re.compile(r"\b(?:incl\.?|inclusive|included\s+in|includes(?:\s+tax)?|tax\s+breakup|gst\s+breakup|gst\s+summary)\b", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -894,6 +939,7 @@ def extract_retail_financials(
 ) -> RetailFinancials:
     """Extract normalized charges, discounts, subtotal, and grand total from receipt rows."""
     delivery_fee = 0.0
+    delivery_waiver = 0.0
     platform_fee = 0.0
     handling_fee = 0.0
     small_cart_fee = 0.0
@@ -928,10 +974,29 @@ def extract_retail_financials(
                 savings_callout = round_currency(abs(amt))
             continue
 
-        if any(
+        is_charge_subtotal = any(
+            k in low
+            for k in (
+                "delivery",
+                "packaging",
+                "packing",
+                "handling",
+                "platform",
+                "convenience",
+                "shipping",
+                "small cart",
+                "low cart",
+                "surge",
+                "fee",
+                "charge",
+                "tax",
+            )
+        )
+        if not is_charge_subtotal and any(
             k in low
             for k in (
                 "item total",
+                "item(s) total",
                 "item bill",
                 "items total",
                 "sub total",
@@ -949,13 +1014,38 @@ def extract_retail_financials(
             continue
 
         # Grand / payable totals (ordered before partial labels)
-        if any(k in low for k in ("grand total", "total paid", "amount paid", "net payable", "final total")):
+        if any(
+            k in low
+            for k in (
+                "grand total",
+                "total paid",
+                "amount paid",
+                "net payable",
+                "final total",
+                "total invoice value",
+                "invoice total",
+            )
+        ):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 total_candidates.append((4, amt))
             continue
 
-        if any(k in low for k in ("bill total", "order total", "total bill", "to pay", "total payable", "amount charged")):
+        if any(
+            k in low
+            for k in (
+                "bill total",
+                "order total",
+                "total bill",
+                "to pay",
+                "total payable",
+                "amount payable",
+                "amount charged",
+                "invoice value",
+                "total amount",
+                "net amount",
+            )
+        ):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 total_candidates.append((3, amt))
@@ -976,7 +1066,7 @@ def extract_retail_financials(
         # Taxes (check inclusive breakup markers vs additive charges, without catching fee-inclusive rows)
         is_fee_inclusive_label = any(
             fee in low
-            for fee in ("convenience", "delivery", "platform", "handling", "packaging", "booking fee", "small cart", "surge", "shipping")
+            for fee in ("convenience", "delivery", "platform", "handling", "packaging", "booking fee", "booking charge", "small cart", "surge", "shipping")
         ) and _INCLUSIVE_TAX_RE.search(low)
         if not is_fee_inclusive_label and any(
             k in low for k in ("cgst", "sgst", "igst", "utgst", "vat", "gst", "tax")
@@ -1009,11 +1099,15 @@ def extract_retail_financials(
                 coupon_discount = round_currency(coupon_discount + abs(amt))
             continue
 
+        if "free delivery" in low:
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and abs(amt) > 0:
+                delivery_waiver = round_currency(delivery_waiver + abs(amt))
+            continue
+
         if any(k in low for k in ("discount", "credits", "gold benefit", "pro discount", "bank offer", "offer")):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt != 0.0:
-                if "free delivery" in low and abs(amt) > 0:
-                    continue
                 other_discount = round_currency(other_discount + abs(amt))
             continue
 
@@ -1060,7 +1154,7 @@ def extract_retail_financials(
                 surge_fee = round_currency(surge_fee + amt)
             continue
 
-        if any(k in low for k in ("convenience", "booking fee", "internet handling")):
+        if any(k in low for k in ("convenience", "booking fee", "booking charge", "internet handling")):
             amt = parse_inr_or_free(value, allow_bare_number=True)
             if amt is not None and amt >= 0:
                 convenience_fee = round_currency(convenience_fee + amt)
@@ -1086,6 +1180,9 @@ def extract_retail_financials(
                 elif amt < 0:
                     other_discount = round_currency(other_discount + abs(amt))
             continue
+
+    if delivery_waiver > 0.0:
+        delivery_fee = round_currency(max(0.0, delivery_fee - delivery_waiver))
 
     taxes = resolve_tax_total(explicit_tax_total, tax_components)
     total_paid = pick_best_total(total_candidates)
@@ -1137,7 +1234,7 @@ class BaseEmailParser(ABC):
 
     service_name: str
     vertical: str
-    parser_version: str = "1.0.0"
+    parser_version: str = "1.1.0"
 
     @abstractmethod
     async def can_parse(self, sender: str, subject: str) -> bool:

@@ -1,0 +1,218 @@
+"use client";
+
+import {
+  Car,
+  ChevronRight,
+  FileText,
+  Mail,
+  PenLine,
+  Receipt,
+  Ticket,
+  Utensils,
+  Zap,
+} from "lucide-react";
+
+import { DetailLevelBadge } from "@/components/bills/DetailLevelBadge";
+import { StarRating } from "@/components/bills/StarRating";
+import { Badge } from "@/components/ui/badge";
+import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
+import { cn, formatBillDisplayDate, formatINR } from "@/lib/utils";
+import type { Bill, BillSummary, Vertical } from "@/types";
+
+type BillCardData = BillSummary | Bill;
+
+interface BillCardProps {
+  bill: BillCardData;
+  onSelect?: (bill: BillCardData) => void;
+  selected?: boolean;
+  className?: string;
+}
+
+function renderVerticalIcon(vertical: string) {
+  switch (vertical) {
+    case "food":
+      return <Utensils className="h-4 w-4" />;
+    case "rides":
+      return <Car className="h-4 w-4" />;
+    case "quick_commerce":
+      return <Zap className="h-4 w-4" />;
+    case "events":
+      return <Ticket className="h-4 w-4" />;
+    default:
+      return <Receipt className="h-4 w-4" />;
+  }
+}
+
+function getItemsCount(bill: BillCardData): number {
+  if ("items_count" in bill && typeof bill.items_count === "number") {
+    return bill.items_count;
+  }
+  if ("items" in bill && Array.isArray(bill.items)) {
+    return bill.items.length;
+  }
+  return 0;
+}
+
+function getHiddenFeesTotal(bill: BillCardData): number {
+  if ("hidden_fees_total" in bill && typeof bill.hidden_fees_total === "number") {
+    return bill.hidden_fees_total;
+  }
+  if ("charges" in bill && bill.charges) {
+    const c = bill.charges;
+    return (
+      c.delivery_fee +
+      c.platform_fee +
+      c.handling_fee +
+      c.small_cart_fee +
+      c.packaging_fee +
+      c.surge_fee +
+      c.convenience_fee +
+      c.shipping_fee +
+      c.other_charges
+    );
+  }
+  return 0;
+}
+
+function renderSourceIcon(sourceType: string) {
+  switch (sourceType) {
+    case "pdf":
+      return <FileText className="h-3 w-3" />;
+    case "manual":
+      return <PenLine className="h-3 w-3" />;
+    default:
+      return <Mail className="h-3 w-3" />;
+  }
+}
+
+export function BillCard({
+  bill,
+  onSelect,
+  selected = false,
+  className,
+}: BillCardProps) {
+  const serviceMeta = getServiceMeta(bill.source_service);
+  const verticalMeta = VERTICAL_META[bill.vertical as Vertical];
+
+  const displayName = bill.canonical_merchant || bill.merchant_name;
+  const serviceLabel = serviceMeta?.label ?? bill.source_service;
+  const serviceColor = serviceMeta?.color ?? verticalMeta?.color ?? "#A3A3A3";
+  const itemsCount = getItemsCount(bill);
+  const hiddenFees = getHiddenFeesTotal(bill);
+
+  const content = (
+    <div className="flex min-w-0 items-center justify-between gap-3">
+      <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+        <div
+          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-foreground"
+          aria-hidden="true"
+        >
+          {renderVerticalIcon(bill.vertical)}
+          <span
+            className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border border-card"
+            style={{ backgroundColor: serviceColor }}
+          />
+        </div>
+
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: serviceColor }}
+                aria-hidden="true"
+              />
+              <span>{serviceLabel}</span>
+            </span>
+            <span className="text-muted-foreground/50">·</span>
+            <p className="truncate text-sm font-semibold text-foreground">
+              {displayName}
+            </p>
+            {bill.order_ref && (
+              <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                #{bill.order_ref}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+            <span>
+              {formatBillDisplayDate(bill.order_date, {
+                hasTime: bill.order_date_has_time !== false,
+                variant: "short",
+              })}
+            </span>
+            {itemsCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {itemsCount} {itemsCount === 1 ? "item" : "items"}
+                </span>
+              </>
+            )}
+            {hiddenFees > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-700 dark:text-amber-400">
+                  {formatINR(hiddenFees, { showDecimals: true })} fees
+                </span>
+              </>
+            )}
+            <span className="inline-flex items-center gap-1 capitalize">
+              {renderSourceIcon(bill.source_type)}
+              <span>{bill.source_type}</span>
+            </span>
+            {bill.user_rating ? (
+              <StarRating value={bill.user_rating} readonly size="sm" />
+            ) : null}
+            {bill.user_tags.slice(0, 2).map((tag) => (
+              <Badge
+                key={tag}
+                variant="secondary"
+                className="h-4 px-1.5 py-0 text-[10px] font-normal"
+              >
+                {tag}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex flex-col items-end gap-1">
+          <span className="text-sm font-bold tracking-tight tabular-nums text-foreground sm:text-base">
+            {formatINR(bill.total_paid, { showDecimals: true })}
+          </span>
+          <DetailLevelBadge level={bill.detail_level} />
+        </div>
+        {onSelect && (
+          <ChevronRight className="h-4 w-4 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
+        )}
+      </div>
+    </div>
+  );
+
+  const cardClasses = cn(
+    "group w-full rounded-xl border bg-card p-3.5 text-left transition-all sm:p-4",
+    selected
+      ? "border-primary/60 bg-accent/30 ring-1 ring-primary/30"
+      : "border-border",
+    onSelect &&
+      "cursor-pointer hover:border-foreground/20 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+    className
+  );
+
+  if (onSelect) {
+    return (
+      <button
+        type="button"
+        onClick={() => onSelect(bill)}
+        className={cardClasses}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return <div className={cardClasses}>{content}</div>;
+}

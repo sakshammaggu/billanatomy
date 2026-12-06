@@ -60,6 +60,7 @@ async def trigger_gmail_sync(
             query=payload.query,
             force_full_backfill=payload.force_full_backfill,
             retry_failed=payload.retry_failed,
+            upgrade_incomplete=payload.upgrade_incomplete,
             background=payload.background,
         )
     except SyncAlreadyRunningError as exc:
@@ -177,7 +178,9 @@ async def reparse_emails(
             service=payload.service,
             include_failed=payload.include_failed,
             include_skipped=payload.include_skipped,
+            upgrade_incomplete=payload.upgrade_incomplete,
             limit=payload.limit,
+            settings=settings,
         )
     except SyncAlreadyRunningError as exc:
         raise HTTPException(

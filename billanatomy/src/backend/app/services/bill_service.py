@@ -9,7 +9,7 @@ from beanie import PydanticObjectId, SortDirection
 from pymongo.errors import DuplicateKeyError
 
 from app.models.bill import Bill
-from app.models.common import normalize_merchant_key, normalize_slug, normalize_tags
+from app.models.common import normalize_merchant_key, normalize_slug, normalize_tags, round_currency
 from app.models.enums import DetailLevel, SourceType
 from app.models.merchant import Merchant
 from app.schemas.bill import BillCreate, BillFilters, BillUpdate
@@ -250,17 +250,59 @@ async def delete_bill(bill_id: str | PydanticObjectId) -> bool:
     return True
 
 
+_DETAIL_RANK: dict[DetailLevel, int] = {
+    DetailLevel.TOTALS_ONLY: 1,
+    DetailLevel.PARSED_NEEDS_CHECK: 2,
+    DetailLevel.FULL: 3,
+}
+
+
+def _pdf_source_signature(bill: Bill) -> str:
+    """Return normalized lower-case original/source PDF filename hint for priority checks."""
+    return (
+        bill.source_file_path
+        or str(bill.metadata.get("pdf_original_filename") or "")
+    ).strip().lower()
+
+
+def _is_order_summary_pdf(bill: Bill) -> bool:
+    """Return True if a bill was parsed from an Order_ID master summary receipt."""
+    sig = _pdf_source_signature(bill)
+    return "order_id" in sig or "order_summary" in sig
+
+
+def _is_partial_invoice_pdf(bill: Bill) -> bool:
+    """Return True if a bill was parsed from a partial tax or platform-fee invoice."""
+    sig = _pdf_source_signature(bill)
+    return "order_invoice" in sig or "restaurant_invoice" in sig or "user_charge" in sig
+
+
 def should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
-    """Return True when a newly parsed bill offers richer detail or authoritative PDF source."""
+    """Return True when a newly parsed bill offers richer detail, item coverage, or PDF source."""
     if existing.is_reviewed:
         return False
-    if existing.detail_level != DetailLevel.FULL and candidate.detail_level == DetailLevel.FULL:
+    if candidate.metadata.get("is_partial_charges_invoice") and existing.items:
+        return False
+    if not existing.items and candidate.items:
         return True
-    if existing.detail_level == DetailLevel.TOTALS_ONLY and len(candidate.items) > len(existing.items):
+    if _is_partial_invoice_pdf(existing) and _is_order_summary_pdf(candidate) and (
+        candidate.items or not existing.items
+    ):
+        return True
+
+    existing_rank = _DETAIL_RANK.get(existing.detail_level, 0)
+    candidate_rank = _DETAIL_RANK.get(candidate.detail_level, 0)
+    if candidate_rank > existing_rank and (
+        len(candidate.items) >= len(existing.items)
+        or not existing.items
+        or (candidate_rank == _DETAIL_RANK[DetailLevel.FULL] and bool(candidate.items))
+    ):
+        return True
+    if candidate_rank == existing_rank and len(candidate.items) > len(existing.items):
         return True
     if existing.source_type == SourceType.EMAIL and candidate.source_type == SourceType.PDF:
         if (
-            candidate.detail_level == DetailLevel.FULL
+            candidate_rank >= existing_rank
             and len(candidate.items) >= len(existing.items)
         ):
             return True
@@ -269,15 +311,44 @@ def should_upgrade_existing_bill(existing: Bill, candidate: Bill) -> bool:
             and candidate.detail_level != DetailLevel.TOTALS_ONLY
         ):
             return True
+
+    has_comparable_or_full = (
+        len(candidate.items) >= len(existing.items)
+        or (candidate_rank == _DETAIL_RANK[DetailLevel.FULL] and bool(candidate.items))
+    )
+    has_charge_refinement = (
+        candidate.charges.convenience_fee > 0
+        and existing.charges.convenience_fee == 0
+        and round_currency(candidate.charges.convenience_fee + candidate.charges.taxes)
+        == round_currency(existing.charges.taxes)
+    )
+    has_new_uber_link = bool(
+        candidate.metadata.get("receipt_pdf_url")
+        and not existing.metadata.get("receipt_pdf_url")
+    )
+    has_more_pdfs = len(candidate.source_pdfs) > len(existing.source_pdfs)
+    if (
+        candidate_rank >= existing_rank
+        and has_comparable_or_full
+        and (
+            (candidate.source_pdfs and not existing.source_pdfs)
+            or has_more_pdfs
+            or has_charge_refinement
+            or has_new_uber_link
+            or candidate.parser_version != existing.parser_version
+        )
+    ):
+        return True
     return False
 
 
 def apply_bill_upgrade(target: Bill, source: Bill) -> None:
     """Copy richer extracted fields and PDF source metadata onto an existing Bill."""
+    was_partial = bool(target.metadata.get("is_partial_charges_invoice"))
     target.merchant_name = source.merchant_name
     if source.canonical_merchant is not None:
         target.canonical_merchant = source.canonical_merchant
-    if target.order_ref is None and source.order_ref is not None:
+    if source.order_ref is not None and (target.order_ref is None or was_partial):
         target.order_ref = source.order_ref
     target.order_date = source.order_date
     target.items = source.items
@@ -288,13 +359,27 @@ def apply_bill_upgrade(target: Bill, source: Bill) -> None:
         target.payment_method = source.payment_method
     target.detail_level = source.detail_level
     target.source_type = source.source_type
-    if target.source_email_id is None and source.source_email_id is not None:
+    if source.source_email_id is not None and (target.source_email_id is None or was_partial):
         target.source_email_id = source.source_email_id
     if source.source_file_path is not None:
         target.source_file_path = source.source_file_path
+    if source.source_pdfs:
+        by_sha = {pdf.sha256.lower(): pdf for pdf in source.source_pdfs}
+        if len(by_sha) >= len(target.source_pdfs):
+            target.source_pdfs = list(source.source_pdfs)
+        else:
+            merged = list(target.source_pdfs)
+            existing_shas = {pdf.sha256.lower() for pdf in merged}
+            for pdf in source.source_pdfs:
+                if pdf.sha256.lower() not in existing_shas:
+                    merged.append(pdf)
+            target.source_pdfs = merged
     if source.raw_content_ref is not None:
         target.raw_content_ref = source.raw_content_ref
-    target.metadata = {**target.metadata, **source.metadata}
+    merged_meta = {**target.metadata, **source.metadata}
+    if source.items and not source.metadata.get("is_partial_charges_invoice"):
+        merged_meta.pop("is_partial_charges_invoice", None)
+    target.metadata = merged_meta
     target.parser_version = source.parser_version
     target.parsed_at = source.parsed_at
 

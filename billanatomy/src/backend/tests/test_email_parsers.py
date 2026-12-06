@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from app.models.enums import DetailLevel, SourceType
+from app.parsers.base import extract_datetime_with_precision
 from app.parsers.blinkit import BlinkitEmailParser
 from app.parsers.district import DistrictEmailParser
 from app.parsers.uber import UberEmailParser
@@ -450,3 +451,136 @@ async def test_tax_deduplication_subject_order_ref_and_district_dining() -> None
     assert dining_bill.metadata["event_type"] == "dining"
     assert dining_bill.charges.convenience_fee == 40.0
     assert dining_bill.detail_level == DetailLevel.FULL
+
+
+async def test_ist_timestamp_normalization_and_date_only_precision() -> None:
+    """Naive Indian timestamps default to IST->UTC and date-only receipts flag precision cleanly."""
+    # Naive receipt clock time without explicit 'IST' suffix must convert from IST (UTC+05:30) to UTC
+    dt_naive, has_time_naive = extract_datetime_with_precision(
+        "Order Time: 03 December 2026, 08:04 PM\nCustomer Name: Saksham",
+        fallback=datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc),
+        label_hints=("order time", "order date"),
+    )
+    assert has_time_naive is True
+    assert dt_naive == datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc)
+
+    # Date-only invoice on a different IST day than the email timestamp preserves midnight IST & marks has_time=False
+    dt_date_only, has_time_date_only = extract_datetime_with_precision(
+        "Invoice Date: 2026-12-05\nOrder Id: 4208871439",
+        fallback=datetime(2026, 12, 5, 19, 33, tzinfo=timezone.utc),  # 2026-12-06 01:03 IST
+        label_hints=("invoice date", "order date"),
+    )
+    assert has_time_date_only is False
+    assert dt_date_only == datetime(2026, 12, 4, 18, 30, tzinfo=timezone.utc)
+
+    # Date-only receipt on the SAME IST calendar day keeps the fallback clock time & marks has_time=True
+    dt_same_day, has_time_same_day = extract_datetime_with_precision(
+        "Invoice Date: 2026-12-03",
+        fallback=datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc),
+        label_hints=("invoice date", "order date"),
+    )
+    assert has_time_same_day is True
+    assert dt_same_day == datetime(2026, 12, 3, 14, 34, tzinfo=timezone.utc)
+
+
+async def test_district_real_ramayana_html_skips_payment_rail_and_duplicate_tickets_row() -> None:
+    """District movie HTML with 'Tickets' summary + itemized row + 'Samsung Pay UPI' parses FULL without 3x total inflation."""
+    parser = DistrictEmailParser()
+    html = """
+    <html><body>
+      <p>Booking Date : Tue, 10 November 2026, 2:02 AM</p>
+      <p>Order ID : 10000088485596</p>
+      <p>Ramayana</p>
+      <p>(U) | Hindi | IMAX 3D</p>
+      <table>
+        <tr><td>Booking ID</td><td>TUAUDVV</td></tr>
+        <tr><td>Date &amp; Time</td><td>Sunday, 15 November 2026 | 6:25 PM</td></tr>
+        <tr><td>Theatre</td><td>PVR Nexus (Formerly Forum), Koramangala, Bengaluru</td></tr>
+        <tr><td>Screen</td><td>AUDI 1 IMAX</td></tr>
+        <tr><td>Seats</td><td>QR - P21</td></tr>
+      </table>
+      <table><tr><td>Tickets</td><td>₹1500</td></tr></table>
+      <table><tr><td>1 x Classic tickets @ ₹1500 each</td><td>₹1500</td></tr></table>
+      <table><tr><td>Taxes &amp; Fees</td><td>₹88.50</td></tr></table>
+      <table><tr><td>Total Amount Paid</td><td>₹1588.50</td></tr></table>
+      <table>
+        <tr><td colspan="2">Payment</td></tr>
+        <tr><td>Samsung Pay UPI</td><td>₹1588.50</td></tr>
+        <tr><td colspan="2">Transaction ID: 10000088485596</td></tr>
+      </table>
+    </body></html>
+    """
+    bill = await parser.parse(
+        html,
+        "It’s Showtime! 🎬 Your movie ticket for Ramayana is confirmed",
+        datetime(2026, 11, 9, 20, 32, 31, tzinfo=timezone.utc),
+    )
+    assert bill is not None
+    assert bill.merchant_name == "Ramayana"
+    assert bill.order_ref == "TUAUDVV"
+    assert bill.detail_level == DetailLevel.FULL
+    assert len(bill.items) == 1
+    assert bill.items[0].name == "Classic tickets @ ₹1500 each"
+    assert bill.items[0].quantity == 1
+    assert bill.items[0].line_total == 1500.0
+    assert bill.charges.taxes == 88.5
+    assert bill.total_paid == 1588.5
+    assert bill.metadata["event_name"] == "Ramayana"
+    assert bill.metadata["district_order_id"] == "10000088485596"
+    assert bill.metadata["venue"] == "PVR Nexus (Formerly Forum), Koramangala, Bengaluru"
+    assert bill.metadata["screen"] == "AUDI 1 IMAX"
+    assert bill.metadata["seats"] == "QR - P21"
+    assert bill.metadata["ticket_count"] == 1
+
+
+async def test_uber_auto_saver_suggested_fare_stacked_stops_and_promo_rejection() -> None:
+    """Uber Auto Saver suggested fare + insurance + stacked timeline stops parse FULL; promo ads return None."""
+    parser = UberEmailParser()
+    auto_saver_html = """
+    <html><body>
+      <p>Nov 30, 2026 , 3:50 PM</p>
+      <p>Thanks for riding, Saksham</p>
+      <table>
+        <tr><td>Total</td><td>₹168.68</td></tr>
+        <tr><td>Suggested fare</td><td>₹165.68</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Cash</td><td>₹168.68</td></tr>
+      </table>
+      <p>Auto Saver</p>
+      <p>8.37 kilometres, 27 minutes</p>
+      <p>3:52 PM</p>
+      <p>43, Bairasandra Main Rd, Bengaluru 560093</p>
+      <p>4:19 PM</p>
+      <p>Shop No 656, ITPL Main Rd, Bengaluru 560037</p>
+    </body></html>
+    """
+    bill = await parser.parse(
+        auto_saver_html,
+        "Your Monday afternoon trip with Uber",
+        datetime(2026, 11, 30, 10, 50, tzinfo=timezone.utc),
+    )
+    assert bill is not None
+    assert bill.merchant_name == "Auto Saver"
+    assert bill.detail_level == DetailLevel.FULL
+    assert len(bill.items) == 1
+    assert bill.items[0].name == "Auto Saver Fare"
+    assert bill.items[0].line_total == 165.68
+    assert bill.charges.other_charges == 3.0
+    assert bill.total_paid == 168.68
+    assert bill.metadata["pickup"] == "43, Bairasandra Main Rd, Bengaluru 560093"
+    assert bill.metadata["drop"] == "Shop No 656, ITPL Main Rd, Bengaluru 560037"
+
+    promo_html = """
+    <html><body>
+      <p>Enjoy 5% back as Uber cash on every ride</p>
+      <p>Link Amazon Pay Balance. Credits issued in Uber Cash are limited to INR 100 per day.</p>
+    </body></html>
+    """
+    assert (
+        await parser.parse(
+            promo_html,
+            "You're missing 5% back on every ride.",
+            datetime(2026, 10, 17, 12, 10, tzinfo=timezone.utc),
+        )
+        is None
+    )

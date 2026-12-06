@@ -44,7 +44,9 @@ Verify health, live status, and Gmail sync endpoints:
 curl http://localhost:8000/api/health
 curl http://localhost:8000/api/status
 curl http://localhost:8000/api/sync/status
-# Re-run Wave 1 HTML parsers over stored pending emails without hitting Gmail
+# Trigger Gmail sync (also resolves Blinkit invoice links to full PDFs automatically)
+curl -X POST http://localhost:8000/api/sync/trigger -H "Content-Type: application/json" -d "{}"
+# Re-run Wave 1 HTML parsers & Blinkit invoice link resolution over stored emails without hitting Gmail
 curl -X POST http://localhost:8000/api/sync/reparse -H "Content-Type: application/json" -d "{}"
 # Upload and parse a PDF invoice (append ?save=false for preview without saving)
 curl -X POST http://localhost:8000/api/bills/upload-pdf -F "file=@invoice.pdf"

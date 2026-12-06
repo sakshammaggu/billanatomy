@@ -4,20 +4,22 @@ import { useState } from "react";
 
 import { Header } from "@/components/layout/Header";
 import { Sidebar } from "@/components/layout/Sidebar";
-import {
-  Sheet,
-  SheetContent,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 interface AppShellProps {
   title: string;
   subtitle?: string;
+  headerActions?: React.ReactNode;
   children: React.ReactNode;
 }
 
-export function AppShell({ title, subtitle, children }: AppShellProps) {
+export function AppShell({
+  title,
+  subtitle,
+  headerActions,
+  children,
+}: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -30,7 +32,7 @@ export function AppShell({ title, subtitle, children }: AppShellProps) {
           collapsed ? "w-16" : "w-16 lg:w-60"
         )}
       >
-        <div className="sticky top-0 h-screen hidden lg:block">
+        <div className="sticky top-0 hidden h-screen lg:block">
           <Sidebar
             collapsed={collapsed}
             onToggleCollapse={() => setCollapsed((prev) => !prev)}
@@ -56,6 +58,7 @@ export function AppShell({ title, subtitle, children }: AppShellProps) {
         <Header
           title={title}
           subtitle={subtitle}
+          actions={headerActions}
           onOpenMobileMenu={() => setMobileOpen(true)}
         />
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">

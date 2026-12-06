@@ -2,7 +2,7 @@
 
 from beanie import Document
 
-from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem
+from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem, BillSourcePDF
 from app.models.catalog import (
     SERVICE_CATALOG,
     VERTICAL_CATALOG,
@@ -31,10 +31,12 @@ from app.models.processed_email import (
     ProcessedEmail,
     ProcessedEmailFields,
 )
+from app.models.stored_pdf import StoredPDF
 from app.models.sync_state import SyncState, SyncStateFields
 
 DOCUMENT_MODELS: list[type[Document]] = [
     Bill,
+    StoredPDF,
     SyncState,
     ProcessedEmail,
     Merchant,
@@ -48,6 +50,7 @@ __all__ = [
     "BillDiscounts",
     "BillFields",
     "BillItem",
+    "BillSourcePDF",
     "DOCUMENT_MODELS",
     "DetailLevel",
     "EmailAttachmentMeta",
@@ -64,6 +67,7 @@ __all__ = [
     "ServiceName",
     "ServiceStatus",
     "SourceType",
+    "StoredPDF",
     "SyncState",
     "SyncStateFields",
     "SyncStatus",

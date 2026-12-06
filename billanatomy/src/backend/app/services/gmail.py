@@ -1228,3 +1228,26 @@ async def extract_attachments(
 
     await _walk(payload)
     return attachments
+
+
+async def fetch_gmail_attachment_bytes(
+    message_id: str,
+    attachment_id: str,
+    *,
+    service: Resource | None = None,
+    settings: Settings | None = None,
+) -> bytes | None:
+    """Fetch raw bytes for a single Gmail attachment by message ID and attachment ID."""
+    cfg = settings or get_settings()
+    gmail_client = service or await build_gmail_service(cfg)
+    att_resp = await _execute_gmail_request(
+        lambda: gmail_client.users()
+        .messages()
+        .attachments()
+        .get(userId="me", messageId=message_id, id=attachment_id),
+        settings=cfg,
+        operation="users.messages.attachments.get",
+    )
+    if isinstance(att_resp, dict) and isinstance(att_resp.get("data"), str):
+        return decode_base64url_bytes(att_resp["data"])
+    return None

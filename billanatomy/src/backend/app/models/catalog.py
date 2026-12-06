@@ -92,6 +92,7 @@ class ServiceDefinition(BaseModel):
     rollout_wave: int
     href: str
     known_senders: tuple[str, ...] = ()
+    known_domains: tuple[str, ...] = ()
 
     @property
     def is_active(self) -> bool:
@@ -109,6 +110,7 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         rollout_wave=1,
         href="/food/zomato",
         known_senders=("no-reply@zomato.com", "noreply@zomato.com", "order@zomato.com"),
+        known_domains=("zomato.com",),
     ),
     ServiceName.SWIGGY: ServiceDefinition(
         id=ServiceName.SWIGGY,
@@ -119,6 +121,7 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         rollout_wave=2,
         href="/food/swiggy",
         known_senders=("noreply@swiggy.in", "no-reply@swiggy.in"),
+        known_domains=("swiggy.in",),
     ),
     ServiceName.UBER: ServiceDefinition(
         id=ServiceName.UBER,
@@ -129,6 +132,7 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         rollout_wave=1,
         href="/rides/uber",
         known_senders=("noreply@uber.com", "uber.india@uber.com"),
+        known_domains=("uber.com",),
     ),
     ServiceName.RAPIDO: ServiceDefinition(
         id=ServiceName.RAPIDO,
@@ -139,6 +143,7 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         rollout_wave=2,
         href="/rides/rapido",
         known_senders=("no-reply@rapido.bike", "noreply@rapido.bike"),
+        known_domains=("rapido.bike",),
     ),
     ServiceName.BLINKIT: ServiceDefinition(
         id=ServiceName.BLINKIT,
@@ -148,7 +153,20 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         status=ServiceStatus.ACTIVE,
         rollout_wave=1,
         href="/quick-commerce/blinkit",
-        known_senders=("no-reply@blinkit.com", "noreply@blinkit.com"),
+        known_senders=(
+            "no-reply@blinkit.com",
+            "noreply@blinkit.com",
+            "orders@blinkit.com",
+            "info@blinkit.com",
+            "invoice@blinkit.com",
+            "invoices@blinkit.com",
+            "receipts@blinkit.com",
+            "support@blinkit.com",
+            "care@blinkit.com",
+            "no-reply@grofers.com",
+            "no-reply@blinkcommerce.com",
+        ),
+        known_domains=("blinkit.com", "grofers.com", "blinkcommerce.com"),
     ),
     ServiceName.DISTRICT: ServiceDefinition(
         id=ServiceName.DISTRICT,
@@ -159,6 +177,7 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         rollout_wave=1,
         href="/events/district",
         known_senders=("noreply@district.in", "no-reply@district.in"),
+        known_domains=("district.in",),
     ),
     ServiceName.BOOKMYSHOW: ServiceDefinition(
         id=ServiceName.BOOKMYSHOW,
@@ -169,6 +188,7 @@ SERVICE_CATALOG: dict[ServiceName, ServiceDefinition] = {
         rollout_wave=2,
         href="/events/bookmyshow",
         known_senders=("noreply@bookmyshow.com", "tickets@bookmyshow.com"),
+        known_domains=("bookmyshow.com",),
     ),
     ServiceName.OTHER: ServiceDefinition(
         id=ServiceName.OTHER,

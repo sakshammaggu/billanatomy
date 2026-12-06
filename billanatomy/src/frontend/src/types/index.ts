@@ -54,6 +54,17 @@ export interface BillDiscounts {
   total_discount: number;
 }
 
+export interface BillSourcePDF {
+  sha256: string;
+  filename: string;
+  label: string;
+  original_filename?: string | null;
+  size_bytes: number;
+  source_kind: "attachment" | "email_link" | "upload";
+  source_url?: string | null;
+  is_primary: boolean;
+}
+
 export interface Bill {
   id: string;
   source_service: ServiceName | string;
@@ -62,6 +73,7 @@ export interface Bill {
   merchant_name: string;
   canonical_merchant?: string | null;
   order_date: string;
+  order_date_has_time?: boolean;
   parsed_at: string;
   items: BillItem[];
   charges: BillCharges;
@@ -73,6 +85,7 @@ export interface Bill {
   source_type: SourceType;
   source_email_id?: string | null;
   source_file_path?: string | null;
+  source_pdfs?: BillSourcePDF[];
   raw_content_ref?: string | null;
   metadata?: Record<string, unknown>;
   user_rating?: number | null;
@@ -123,6 +136,8 @@ export interface ProcessedEmailRecord {
   bill_id?: string | null;
   has_pdf_attachment: boolean;
   attachments: EmailAttachmentMeta[];
+  invoice_link_url?: string | null;
+  fetched_pdf_sha256?: string | null;
   has_html: boolean;
   has_text: boolean;
   error?: string | null;
@@ -154,6 +169,7 @@ export interface SyncTriggerRequest {
   query?: string;
   force_full_backfill?: boolean;
   retry_failed?: boolean;
+  upgrade_incomplete?: boolean;
   background?: boolean;
 }
 
@@ -165,6 +181,7 @@ export interface SyncRunSummary {
   skipped: number;
   pending_parse: number;
   bills_created: number;
+  bills_upgraded: number;
   already_synced_skipped: number;
   last_history_id?: string | null;
   started_at: string;
@@ -344,4 +361,142 @@ export interface SystemStatusResponse {
   verticals: VerticalLiveStatus[];
   services: ServiceLiveStatus[];
   features: FeatureLiveStatus[];
+}
+
+export interface BillSummary {
+  id: string;
+  source_service: ServiceName | string;
+  vertical: Vertical | string;
+  order_ref?: string | null;
+  merchant_name: string;
+  canonical_merchant?: string | null;
+  order_date: string;
+  order_date_has_time?: boolean;
+  total_paid: number;
+  currency: string;
+  hidden_fees_total: number;
+  total_discount: number;
+  items_count: number;
+  detail_level: DetailLevel;
+  source_type: SourceType | string;
+  user_rating?: number | null;
+  user_tags: string[];
+  is_reviewed: boolean;
+}
+
+export interface BillListResponse {
+  items: BillSummary[];
+  total: number;
+  page: number;
+  limit: number;
+  has_more: boolean;
+}
+
+export interface BillDeleteResponse {
+  deleted: boolean;
+  id: string;
+  message: string;
+}
+
+export interface BillFiltersParams {
+  service?: string;
+  vertical?: string;
+  date_from?: string;
+  date_to?: string;
+  merchant?: string;
+  min_amount?: number;
+  max_amount?: number;
+  detail_level?: DetailLevel;
+  is_reviewed?: boolean;
+  tag?: string;
+  min_rating?: number;
+  source_type?: SourceType;
+  search?: string;
+  sort_by?: "order_date" | "total_paid" | "created_at" | "user_rating";
+  sort_desc?: boolean;
+  page?: number;
+  limit?: number;
+}
+
+export interface BillUpdatePayload {
+  vertical?: string;
+  order_ref?: string | null;
+  merchant_name?: string;
+  canonical_merchant?: string | null;
+  order_date?: string;
+  items?: BillItem[];
+  charges?: BillCharges;
+  discounts?: BillDiscounts;
+  total_paid?: number;
+  currency?: string;
+  payment_method?: string | null;
+  detail_level?: DetailLevel;
+  metadata?: Record<string, unknown>;
+  user_rating?: number | null;
+  user_notes?: string | null;
+  user_tags?: string[];
+  is_reviewed?: boolean;
+}
+
+export interface PDFUploadResponse {
+  saved: boolean;
+  deduplicated: boolean;
+  upgraded: boolean;
+  detected_service: string;
+  vertical: string;
+  filename: string;
+  sha256: string;
+  page_count: number;
+  extraction_method: string;
+  warnings: string[];
+  message: string;
+  bill?: Bill | null;
+  preview?: Omit<Bill, "id" | "created_at" | "updated_at"> | null;
+}
+
+export interface VerticalSpendBucket {
+  vertical: string;
+  total_spend: number;
+  total_fees: number;
+  bill_count: number;
+  share_pct: number;
+}
+
+export interface ServiceSpendBucket {
+  service: string;
+  vertical: string;
+  total_spend: number;
+  total_fees: number;
+  total_discounts: number;
+  bill_count: number;
+}
+
+export interface FeeBreakdownItem {
+  fee_type: string;
+  label: string;
+  amount: number;
+  share_pct: number;
+}
+
+export interface DetailCoverageSummary {
+  full_count: number;
+  totals_only_count: number;
+  needs_check_count: number;
+  total_count: number;
+  full_coverage_pct: number;
+}
+
+export interface AggregationResponse {
+  total_spend: number;
+  total_hidden_fees: number;
+  total_taxes: number;
+  total_tips: number;
+  total_discounts: number;
+  net_fee_impact: number;
+  bill_count: number;
+  avg_order_value: number;
+  detail_coverage: DetailCoverageSummary;
+  by_vertical: VerticalSpendBucket[];
+  by_service: ServiceSpendBucket[];
+  by_fee_type: FeeBreakdownItem[];
 }

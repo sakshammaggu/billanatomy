@@ -74,6 +74,50 @@ def test_classify_email_distinguishes_active_wave2_and_promos() -> None:
     promo = classify_email("Zomato <offers@zomato.com>", "Flat 60% OFF cravings tonight!")
     assert promo is None
 
+    blinkit_subdomain = classify_email(
+        "Blinkit Orders <orders@mail.blinkit.com>",
+        "Download your Blinkit order invoice",
+    )
+    assert blinkit_subdomain is not None
+    assert blinkit_subdomain.service == "blinkit"
+    assert blinkit_subdomain.match_reason == "domain_receipt"
+
+    blinkit_promo = classify_email(
+        "Blinkit <offers@blinkit.com>",
+        "Flat 50% OFF cravings on Blinkit!",
+    )
+    assert blinkit_promo is None
+
+    blinkit_via_zomato = classify_email(
+        "Zomato <no-reply@zomato.com>",
+        "Your Blinkit order invoice #BLK-101",
+    )
+    assert blinkit_via_zomato is not None
+    assert blinkit_via_zomato.service == "blinkit"
+
+    forwarded_blinkit = classify_email(
+        "Saksham User <user@example.com>",
+        "Blinkit RetailForwardOrder_4208871439_merged.pdf",
+    )
+    assert forwarded_blinkit is not None
+    assert forwarded_blinkit.service == "blinkit"
+    assert forwarded_blinkit.match_reason == "subject_receipt"
+
+    assert (
+        classify_email(
+            "Amazon Pay India <no-reply@amazonpay.in>",
+            "Your payment of ₹ 408.0 to Blinkit. was successful",
+        )
+        is None
+    )
+    assert (
+        classify_email(
+            "Internshala <student@mail.internshala.com>",
+            "Update: Blinkit posted internships",
+        )
+        is None
+    )
+
     pdf_hint = classify_email(
         "Billing <billing@district.in>",
         "Confirmation",
@@ -98,10 +142,11 @@ def test_classify_email_distinguishes_active_wave2_and_promos() -> None:
 def test_build_gmail_sender_query_formats_wave1_senders_and_overrides() -> None:
     """Gmail query builder includes active Wave 1 addresses and rejects invalid days_back."""
     query = build_gmail_sender_query(days_back=90)
-    assert query.startswith("from:(")
+    assert "from:(" in query
     assert "no-reply@zomato.com" in query
     assert "noreply@uber.com" in query
     assert "no-reply@blinkit.com" in query
+    assert "subject:(blinkit (" in query
     assert "noreply@district.in" in query
     assert "noreply@swiggy.in" not in query
     assert query.endswith("newer_than:90d")

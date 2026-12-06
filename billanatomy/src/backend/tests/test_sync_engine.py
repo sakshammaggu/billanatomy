@@ -21,12 +21,14 @@ from app.main import create_app
 from app.models import (
     DOCUMENT_MODELS,
     Bill,
+    BillCharges,
     BillItem,
     DetailLevel,
     OAuthCredential,
     ProcessedEmail,
     ProcessedEmailStatus,
     SourceType,
+    StoredPDF,
     SyncState,
     SyncStatus,
 )
@@ -35,7 +37,7 @@ from app.services import gmail as gmail_service
 from app.services import sync_engine
 from app.utils.crypto import encrypt_secret
 from tests.fake_mongo import InMemoryAsyncDatabase
-from tests.pdf_fixtures import make_text_pdf
+from tests.pdf_fixtures import PDFPageSpec, PDFTableSpec, build_pdf_bytes, make_text_pdf
 
 
 def _b64url(data: str | bytes) -> str:
@@ -188,6 +190,7 @@ def _make_message(
     pdf_attachment_id: str | None = None,
     snippet: str = "Order summary snippet",
     history_id: str = "1001",
+    received_at: str = "Tue, 01 Dec 2026 14:00:00 +0000",
 ) -> dict[str, Any]:
     parts: list[dict[str, Any]] = []
     if text:
@@ -232,7 +235,7 @@ def _make_message(
             "headers": [
                 {"name": "From", "value": sender},
                 {"name": "Subject", "value": subject},
-                {"name": "Date", "value": "Tue, 01 Dec 2026 14:00:00 +0000"},
+                {"name": "Date", "value": received_at},
             ],
             "parts": parts,
         },
@@ -959,3 +962,934 @@ async def test_sync_picks_richest_bill_from_multiple_pdf_attachments(
     assert bills[0].source_file_path == "tax_invoice.pdf"
     assert bills[0].merchant_name == "Punjab Grill"
     assert bills[0].items[0].name == "Dal Makhani"
+
+
+async def test_sync_fetches_blinkit_invoice_link_redirects_and_upgrades(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync follows Blinkit invoice links in emails (without PDF attachment), downloads PDF, and populates DB."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    blinkit_pdf_full = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 755, "Blink Commerce Private Limited (Blinkit)"),
+                    (40, 735, "Dark Store: HSR Sector 2 Hub"),
+                    (40, 715, "Order ID: BLK-LINK-901    Order Date: 04 Dec 2026, 07:30 PM IST"),
+                    (40, 695, "Paid via: Google Pay (UPI)"),
+                ],
+                tables=[
+                    PDFTableSpec(
+                        top_y=660,
+                        col_widths=[240, 50, 80, 90],
+                        rows=[
+                            ["Item", "Qty", "Rate", "Amount"],
+                            ["Amul Gold Milk 500ml", "2", "34.00", "68.00"],
+                            ["Brown Bread", "1", "50.00", "50.00"],
+                            ["Handling Charge", "", "", "9.00"],
+                            ["Small Cart Fee", "", "", "15.00"],
+                            ["Delivery Charge", "", "", "25.00"],
+                            ["Coupon (BLINK20)", "", "", "-20.00"],
+                            ["Grand Total", "", "", "₹147.00"],
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+
+    blinkit_upgrade_pdf = make_text_pdf(
+        [
+            "Blinkit Tax Invoice",
+            "Dark Store: Indiranagar Hub",
+            "Order ID: BLK-UPG-902",
+            "1 x Cold Coffee 250ml      ₹95.00",
+            "Handling Charge             ₹5.00",
+            "Grand Total               ₹100.00",
+        ]
+    )
+
+    # Pre-existing SKIPPED Blinkit link email from before link-fetching + TOTALS_ONLY email awaiting upgrade
+    await ProcessedEmail(
+        gmail_message_id="msg-blk-old-skipped",
+        sender="Blinkit <no-reply@blinkit.com>",
+        subject="Your Blinkit order invoice #BLK-LINK-901",
+        received_at=datetime(2026, 12, 4, 14, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected="blinkit",
+        error="No bill data extracted by 'blinkit' parser.",
+        raw_html=(
+            "<html><body><p>Your Blinkit order has been delivered.</p>"
+            '<a href="https://trk.blinkit.com/ls/click?upn=inv901">Download Invoice</a>'
+            '<a href="https://blinkit.com/unsubscribe">Unsubscribe</a></body></html>'
+        ),
+    ).insert()
+
+    from app.services import blinkit_invoice as blinkit_invoice_mod
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://trk.blinkit.com/ls/click?upn=inv901":
+            return httpx.Response(302, headers={"Location": "https://cdn.blinkit.com/invoices/BLK-LINK-901.pdf"})
+        if url == "https://cdn.blinkit.com/invoices/BLK-LINK-901.pdf":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/pdf"},
+                content=blinkit_pdf_full,
+            )
+        if url == "https://trk.blinkit.com/ls/click?upn=inv902":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/pdf"},
+                content=blinkit_upgrade_pdf,
+            )
+        return httpx.Response(404, text="Not Found")
+
+    async def _patched_fetch(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_transport)) as client:
+            return await _orig_fetch(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=client,
+                resolve_dns=False,
+            )
+
+    _orig_fetch = blinkit_invoice_mod.fetch_blinkit_invoice_pdf_from_email
+    monkeypatch.setattr(sync_engine, "fetch_blinkit_invoice_pdf_from_email", _patched_fetch)
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9500",
+        initial_ids=["msg-blk-upg", "msg-blk-badlink"],
+        messages={
+            "msg-blk-upg": _make_message(
+                "msg-blk-upg",
+                sender="Blinkit <orders@mail.blinkit.com>",
+                subject="Download your Blinkit order invoice #BLK-UPG-902",
+                html=(
+                    "<html><body><p>Order ID: BLK-UPG-902</p><p>Grand Total ₹100.00</p>"
+                    '<a href="https://trk.blinkit.com/ls/click?upn=inv902">Download Tax Invoice</a>'
+                    "</body></html>"
+                ),
+            ),
+            "msg-blk-badlink": _make_message(
+                "msg-blk-badlink",
+                sender="Blinkit <no-reply@blinkit.com>",
+                subject="Your Blinkit order invoice #BLK-404",
+                html=(
+                    "<html><body><p>Click below to download your PDF invoice.</p>"
+                    '<a href="https://cdn.blinkit.com/invoices/missing.pdf">Download Invoice</a>'
+                    "</body></html>"
+                ),
+            ),
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post("/api/sync/trigger")
+    assert resp.status_code == 200
+    summary = resp.json()["summary"]
+    assert summary["total"] == 3  # 2 from Gmail + 1 drained old SKIPPED Blinkit link email
+    assert summary["processed"] == 2
+    assert summary["failed"] == 1
+    assert summary["bills_created"] == 2
+
+    bills = await Bill.find(Bill.source_service == "blinkit").to_list()
+    by_ref = {b.order_ref: b for b in bills}
+    assert set(by_ref.keys()) == {"BLK-LINK-901", "BLK-UPG-902"}
+
+    b1 = by_ref["BLK-LINK-901"]
+    assert b1.source_type == SourceType.PDF
+    assert b1.detail_level == DetailLevel.FULL
+    assert b1.merchant_name == "Blinkit - HSR Sector 2 Hub"
+    assert len(b1.items) == 2
+    assert b1.charges.handling_fee == 9.0
+    assert b1.charges.small_cart_fee == 15.0
+    assert b1.charges.delivery_fee == 25.0
+    assert b1.discounts.coupon_code == "BLINK20"
+    assert b1.discounts.coupon_discount == 20.0
+    assert b1.total_paid == 147.0
+    assert b1.payment_method == "Google Pay (UPI)"
+    assert b1.metadata["invoice_source"] == "email_link"
+    assert b1.metadata["invoice_link_url"] == "https://trk.blinkit.com/ls/click?upn=inv901"
+    assert b1.metadata["invoice_final_url"] == "https://cdn.blinkit.com/invoices/BLK-LINK-901.pdf"
+
+    email_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-blk-old-skipped")
+    assert email_doc is not None
+    assert email_doc.status == ProcessedEmailStatus.PROCESSED
+    assert email_doc.bill_id == str(b1.id)
+    assert email_doc.invoice_link_url == "https://trk.blinkit.com/ls/click?upn=inv901"
+    assert email_doc.fetched_pdf_sha256 is not None
+
+    failed_doc = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == "msg-blk-badlink")
+    assert failed_doc is not None
+    assert failed_doc.status == ProcessedEmailStatus.FAILED
+    assert "404" in (failed_doc.error or "")
+
+    # Verify /api/sync/emails DTO includes invoice_link_url and fetched_pdf_sha256
+    emails_api = await client.get("/api/sync/emails", params={"service": "blinkit"})
+    assert emails_api.status_code == 200
+    items_by_id = {row["gmail_message_id"]: row for row in emails_api.json()["items"]}
+    assert items_by_id["msg-blk-old-skipped"]["invoice_link_url"] == "https://trk.blinkit.com/ls/click?upn=inv901"
+    assert items_by_id["msg-blk-old-skipped"]["fetched_pdf_sha256"] == email_doc.fetched_pdf_sha256
+
+    # Verify offline POST /api/sync/reparse retries failed Blinkit link email when link recovers
+    recovered_pdf = make_text_pdf(["Blinkit", "Order ID: BLK-404", "1 x Oat Milk ₹180.00", "Grand Total ₹180.00"])
+
+    # Also test upgrading an existing TOTALS_ONLY Blinkit bill when an email with invoice link is reparsed
+    existing_totals_bill = await Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-UPGRADE-505",
+        merchant_name="Blinkit",
+        order_date=datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc),
+        total_paid=215.0,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-blk-upgrade-505",
+        sender="Blinkit <no-reply@blinkit.com>",
+        subject="Your Blinkit order invoice #BLK-UPGRADE-505",
+        received_at=datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PENDING,
+        service_detected="blinkit",
+        raw_html=(
+            "<html><body><p>Order ID: BLK-UPGRADE-505</p><p>Grand Total ₹215.00</p>"
+            '<a href="https://trk.blinkit.com/ls/click?upn=upg505">Download Invoice</a>'
+            "</body></html>"
+        ),
+    ).insert()
+    upgrade_full_pdf = make_text_pdf(
+        [
+            "Blinkit Tax Invoice",
+            "Dark Store: Whitefield Hub",
+            "Order ID: BLK-UPGRADE-505",
+            "2 x Greek Yogurt          ₹190.00",
+            "Handling Charge            ₹10.00",
+            "Delivery Charge            ₹15.00",
+            "Grand Total               ₹215.00",
+        ]
+    )
+
+    def _recovered_transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://cdn.blinkit.com/invoices/missing.pdf":
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=recovered_pdf)
+        if str(request.url) == "https://trk.blinkit.com/ls/click?upn=upg505":
+            return httpx.Response(302, headers={"Location": "https://cdn.blinkit.com/invoices/BLK-UPGRADE-505.pdf"})
+        if str(request.url) == "https://cdn.blinkit.com/invoices/BLK-UPGRADE-505.pdf":
+            return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=upgrade_full_pdf)
+        return httpx.Response(404)
+
+    async def _patched_fetch_recovered(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_recovered_transport)) as client:
+            return await _orig_fetch(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=client,
+                resolve_dns=False,
+            )
+
+    monkeypatch.setattr(sync_engine, "fetch_blinkit_invoice_pdf_from_email", _patched_fetch_recovered)
+    reparse_resp = await client.post("/api/sync/reparse", json={"service": "blinkit", "include_failed": True})
+    assert reparse_resp.status_code == 200
+    reparse_data = reparse_resp.json()
+    assert reparse_data["evaluated"] == 2
+    assert reparse_data["processed"] == 2
+    assert reparse_data["bills_created"] == 1
+    assert reparse_data["bills_upgraded"] == 1
+    recovered_bill = await Bill.find_one({"source_service": "blinkit", "order_ref": "BLK-404"})
+    assert recovered_bill is not None
+    assert recovered_bill.total_paid == 180.0
+    assert recovered_bill.detail_level == DetailLevel.FULL
+
+    upgraded_bill = await Bill.get(existing_totals_bill.id)
+    assert upgraded_bill is not None
+    assert upgraded_bill.detail_level == DetailLevel.FULL
+    assert upgraded_bill.source_type == SourceType.PDF
+    assert upgraded_bill.merchant_name == "Blinkit - Whitefield Hub"
+    assert len(upgraded_bill.items) == 1
+    assert upgraded_bill.items[0].name == "Greek Yogurt"
+    assert upgraded_bill.charges.handling_fee == 10.0
+    assert upgraded_bill.charges.delivery_fee == 15.0
+    assert upgraded_bill.metadata["invoice_source"] == "email_link"
+
+
+async def test_sync_prefers_itemized_zomato_over_fee_invoice_upgrades_and_drains_forwarded_blinkit(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync never picks 0-item Zomato fee PDF over itemized Order_ID PDF, upgrades incomplete bills, and drains forwarded Blinkit subjects."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    summary_pdf_1 = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Zomato Food Order: Summary and Receipt"),
+                    (40, 740, "Order ID: 8914588037"),
+                    (40, 725, "Restaurant Name: Anand Sweets And Savouries"),
+                    (40, 695, "Item"),
+                    (250, 695, "Quantity"),
+                    (330, 695, "Unit Price"),
+                    (420, 695, "Total Price"),
+                    (40, 678, "Dal Makhani"),
+                    (260, 678, "1"),
+                    (335, 678, "₹330"),
+                    (425, 678, "₹330"),
+                    (320, 650, "Taxes"),
+                    (425, 650, "₹16.50"),
+                    (240, 632, "Restaurant Packaging Charges"),
+                    (425, 618, "₹15"),
+                    (330, 595, "Total"),
+                    (420, 595, "₹361.50"),
+                ]
+            )
+        ]
+    )
+    summary_pdf_2 = build_pdf_bytes(
+        [
+            PDFPageSpec(
+                text_lines=[
+                    (40, 760, "Zomato Food Order: Summary and Receipt"),
+                    (40, 740, "Order ID: 8919773448"),
+                    (40, 725, "Restaurant Name: SALT - Indian Restaurant"),
+                    (40, 695, "Item"),
+                    (250, 695, "Quantity"),
+                    (330, 695, "Unit Price"),
+                    (420, 695, "Total Price"),
+                    (40, 678, "Lachcha Paratha"),
+                    (260, 678, "1"),
+                    (335, 678, "₹95"),
+                    (425, 678, "₹95"),
+                    (40, 660, "Saag Paneer"),
+                    (260, 660, "1"),
+                    (335, 660, "₹420"),
+                    (425, 660, "₹420"),
+                    (320, 638, "Taxes"),
+                    (425, 638, "₹23.59"),
+                    (240, 622, "Restaurant Packaging Charges"),
+                    (425, 608, "₹28"),
+                    (250, 590, "Delivery charge subtotal"),
+                    (425, 590, "₹55"),
+                    (250, 574, "Donate ₹4 to Feeding India"),
+                    (425, 574, "₹4"),
+                    (300, 558, "Platform fee"),
+                    (425, 558, "₹14.99"),
+                    (245, 542, "Free Delivery with Gold"),
+                    (422, 542, "(₹55)"),
+                    (260, 526, "Coupon - (ENJOY125ON499)"),
+                    (422, 526, "(₹125)"),
+                    (330, 504, "Total"),
+                    (420, 504, "₹460.59"),
+                ]
+            )
+        ]
+    )
+    user_charge_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "ETERNAL LIMITED (FORMERLY KNOWN AS ZOMATO LIMITED)",
+            "Order id 8919773448",
+            "1 Platform fee 14.99 1.35 1.35 17.69",
+            "Total 17.69",
+        ]
+    )
+    forwarded_blinkit_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "Blink Commerce Private Limited",
+            "Dark Store: Indiranagar Hub",
+            "Order ID: 4208871439",
+            "1 x Farm Fresh Banana   ₹49.00",
+            "Handling Charge   ₹5.00",
+            "Grand Total   ₹54.00",
+        ]
+    )
+
+    # 1) Legacy PR 5 TOTALS_ONLY email-sourced Zomato bill with unread PDF attachment
+    legacy_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8914588037",
+        merchant_name="Anand Sweets And Savouries",
+        order_date=datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc),
+        total_paid=361.50,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+        source_email_id="msg-zom-legacy",
+        parser_version="1.0.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-zom-legacy",
+        sender="Zomato Order <noreply@zomato.com>",
+        subject="Your Zomato order from Anand Sweets And Savouries",
+        received_at=datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(legacy_bill.id),
+        has_pdf_attachment=True,
+    ).insert()
+
+    # 2) Zomato bill previously poisoned by 0-item User_Charge_Invoice (FULL, ₹17.69, 0 items)
+    poisoned_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8919773448",
+        merchant_name="Zomato Order",
+        order_date=datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc),
+        charges=BillCharges(platform_fee=17.69),
+        total_paid=17.69,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        source_email_id="msg-zom-salt",
+        source_file_path="User_Charge_Invoice8919773448.pdf",
+        parser_version="pdf:1.0.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-zom-salt",
+        sender="Zomato Order <noreply@zomato.com>",
+        subject="Your Zomato order from SALT - Indian Restaurant",
+        received_at=datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(poisoned_bill.id),
+        has_pdf_attachment=True,
+    ).insert()
+
+    # 3) Previously SKIPPED forwarded Blinkit email from user's own Gmail address
+    await ProcessedEmail(
+        gmail_message_id="msg-blk-fwd",
+        sender="Saksham <user@gmail.com>",
+        subject="Blinkit RetailForwardOrder_4208871439_merged.pdf",
+        received_at=datetime(2026, 12, 5, 18, 30, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected=None,
+    ).insert()
+
+    def _blinkit_s3_transport(request: httpx.Request) -> httpx.Response:
+        if "RetailForwardOrder_4208871439_merged.pdf" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/pdf"},
+                content=forwarded_blinkit_pdf,
+            )
+        return httpx.Response(404)
+
+    from app.services import blinkit_invoice as blinkit_invoice_mod
+
+    _orig_fetch = blinkit_invoice_mod.fetch_blinkit_invoice_pdf_from_email
+
+    async def _patched_fetch(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_blinkit_s3_transport)) as http:
+            return await _orig_fetch(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=http,
+                resolve_dns=False,
+            )
+
+    monkeypatch.setattr(sync_engine, "fetch_blinkit_invoice_pdf_from_email", _patched_fetch)
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9800",
+        initial_ids=["msg-zom-legacy", "msg-zom-salt", "msg-blk-fwd"],
+        messages={
+            "msg-zom-legacy": _make_message(
+                "msg-zom-legacy",
+                sender="Zomato Order <noreply@zomato.com>",
+                subject="Your Zomato order from Anand Sweets And Savouries",
+                html="<html><body>Anand Sweets Total ₹361.50</body></html>",
+                pdf_filename="Order_ID_8914588037.pdf",
+                pdf_attachment_id="att-leg-1",
+            ),
+            "msg-zom-salt": {
+                "id": "msg-zom-salt",
+                "threadId": "thr-salt",
+                "historyId": "9700",
+                "internalDate": str(int(datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc).timestamp() * 1000)),
+                "snippet": "Your Zomato order",
+                "payload": {
+                    "headers": [
+                        {"name": "From", "value": "Zomato Order <noreply@zomato.com>"},
+                        {"name": "Subject", "value": "Your Zomato order from SALT - Indian Restaurant"},
+                        {"name": "Date", "value": "Fri, 04 Dec 2026 16:00:00 +0000"},
+                    ],
+                    "parts": [
+                        {
+                            "mimeType": "text/html",
+                            "body": {
+                                "data": base64.urlsafe_b64encode(
+                                    b"<html><body>SALT Order</body></html>"
+                                ).decode("ascii")
+                            },
+                        },
+                        {
+                            "filename": "User_Charge_Invoice8919773448.pdf",
+                            "mimeType": "application/pdf",
+                            "body": {"attachmentId": "att-fee-only", "size": len(user_charge_pdf)},
+                        },
+                        {
+                            "filename": "Order_ID_8919773448.pdf",
+                            "mimeType": "application/pdf",
+                            "body": {"attachmentId": "att-salt-summary", "size": len(summary_pdf_2)},
+                        },
+                    ],
+                },
+            },
+            "msg-blk-fwd": _make_message(
+                "msg-blk-fwd",
+                sender="Saksham <user@gmail.com>",
+                subject="Blinkit RetailForwardOrder_4208871439_merged.pdf",
+                html=(
+                    '<html><body><a href="https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/'
+                    'invoicing-service/order-merged-invoices/2026-12-05/RetailForwardOrder_4208871439_merged.pdf">'
+                    "https://blinkit-invoicing-service.s3.ap-southeast-1.amazonaws.com/...</a></body></html>"
+                ),
+            ),
+        },
+        attachments={
+            ("msg-zom-legacy", "att-leg-1"): summary_pdf_1,
+            ("msg-zom-salt", "att-fee-only"): user_charge_pdf,
+            ("msg-zom-salt", "att-salt-summary"): summary_pdf_2,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "upgrade_incomplete": True, "max_results": 50},
+    )
+    assert resp.status_code == 200
+    summary = resp.json()["summary"]
+    assert summary["processed"] == 3
+    assert summary["bills_upgraded"] == 2
+    assert summary["bills_created"] == 1
+
+    upgraded_legacy = await Bill.get(legacy_bill.id)
+    assert upgraded_legacy is not None
+    assert upgraded_legacy.detail_level == DetailLevel.FULL
+    assert [i.name for i in upgraded_legacy.items] == ["Dal Makhani"]
+    assert upgraded_legacy.charges.packaging_fee == 15.0
+
+    upgraded_salt = await Bill.get(poisoned_bill.id)
+    assert upgraded_salt is not None
+    assert upgraded_salt.merchant_name == "SALT - Indian Restaurant"
+    assert upgraded_salt.detail_level == DetailLevel.FULL
+    assert upgraded_salt.total_paid == 460.59
+    assert [i.name for i in upgraded_salt.items] == ["Lachcha Paratha", "Saag Paneer"]
+    assert upgraded_salt.charges.packaging_fee == 28.0
+    assert upgraded_salt.charges.delivery_fee == 0.0
+
+    blinkit_bill = await Bill.find_one({"source_service": "blinkit", "order_ref": "4208871439"})
+    assert blinkit_bill is not None
+    assert blinkit_bill.detail_level == DetailLevel.FULL
+    assert blinkit_bill.total_paid == 54.0
+    assert [i.name for i in blinkit_bill.items] == ["Farm Fresh Banana"]
+
+
+async def test_sync_prefers_order_id_over_higher_pre_coupon_order_invoice_and_stores_all_pdfs(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync upgrades Order_Invoice (pre-coupon, no time) to Order_ID (IST time, post-coupon) and stores all PDFs."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    order_invoice_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "Restaurant Name: BLR Brewing Co.",
+            "Order ID: 8905928892",
+            "Invoice Date: 01/12/2026",
+            "1 x Classic Fries    ₹250.00",
+            "1 x Brewed Ginger Ale    ₹200.00",
+            "Taxes    ₹22.50",
+            "Total    ₹472.50",
+        ]
+    )
+    order_summary_pdf = make_text_pdf(
+        [
+            "Zomato Limited",
+            "Order Summary",
+            "Restaurant Name: BLR Brewing Co.",
+            "Order ID: 8905928892",
+            "Order Time: 01 December 2026, 07:55 PM",
+            "1 x Classic Fries    ₹250.00",
+            "1 x Brewed Ginger Ale    ₹200.00",
+            "Taxes    ₹22.50",
+            "Platform fee    ₹10.00",
+            "Coupon - (BREW50)    (₹50.00)",
+            "Total    ₹432.50",
+        ]
+    )
+    fee_invoice_pdf = make_text_pdf(
+        [
+            "Zomato Limited",
+            "Tax Invoice (User Charges)",
+            "Order ID: 8905928892",
+            "Platform fee    ₹10.00",
+            "Grand Total    ₹10.00",
+        ]
+    )
+
+    # Seed an older bill poisoned by Order_Invoice (higher pre-coupon total_paid, 00:00 IST date-only)
+    legacy_invoice_bill = await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="8905928892",
+        merchant_name="BLR Brewing Co.",
+        order_date=datetime(2026, 11, 30, 18, 30, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Classic Fries", quantity=1, unit_price=250.0, line_total=250.0),
+            BillItem(name="Brewed Ginger Ale", quantity=1, unit_price=200.0, line_total=200.0),
+        ],
+        charges=BillCharges(taxes=22.5),
+        total_paid=472.5,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        source_email_id="msg-blr-multi",
+        source_file_path="Order_Invoice8905928892.pdf",
+        parser_version="pdf:1.0.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-blr-multi",
+        sender="Zomato Order <noreply@zomato.com>",
+        subject="Your Zomato order from BLR Brewing Co.",
+        received_at=datetime(2026, 12, 1, 14, 28, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="zomato",
+        bill_id=str(legacy_invoice_bill.id),
+        has_pdf_attachment=True,
+    ).insert()
+
+    msg = {
+        "id": "msg-blr-multi",
+        "threadId": "thr-blr",
+        "historyId": "9900",
+        "internalDate": str(int(datetime(2026, 12, 1, 14, 28, tzinfo=timezone.utc).timestamp() * 1000)),
+        "snippet": "Your Zomato order",
+        "payload": {
+            "headers": [
+                {"name": "From", "value": "Zomato Order <noreply@zomato.com>"},
+                {"name": "Subject", "value": "Your Zomato order from BLR Brewing Co."},
+                {"name": "Date", "value": "Tue, 01 Dec 2026 14:28:00 +0000"},
+            ],
+            "parts": [
+                {
+                    "mimeType": "text/html",
+                    "body": {"data": base64.urlsafe_b64encode(b"<html><body>BLR</body></html>").decode("ascii")},
+                },
+                {
+                    "filename": "Order_Invoice8905928892.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-blr-inv", "size": len(order_invoice_pdf)},
+                },
+                {
+                    "filename": "User_Charge_Invoice8905928892.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-blr-fee", "size": len(fee_invoice_pdf)},
+                },
+                {
+                    "filename": "Order_ID_8905928892.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-blr-sum", "size": len(order_summary_pdf)},
+                },
+            ],
+        },
+    }
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9910",
+        initial_ids=["msg-blr-multi"],
+        messages={"msg-blr-multi": msg},
+        attachments={
+            ("msg-blr-multi", "att-blr-inv"): order_invoice_pdf,
+            ("msg-blr-multi", "att-blr-fee"): fee_invoice_pdf,
+            ("msg-blr-multi", "att-blr-sum"): order_summary_pdf,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "upgrade_incomplete": True, "max_results": 20},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["summary"]["bills_upgraded"] == 1
+
+    upgraded = await Bill.get(legacy_invoice_bill.id)
+    assert upgraded is not None
+    assert upgraded.total_paid == 432.5
+    assert upgraded.discounts.coupon_code == "BREW50"
+    assert upgraded.discounts.coupon_discount == 50.0
+    # 07:55 PM IST == 14:25 UTC
+    assert upgraded.order_date == datetime(2026, 12, 1, 14, 25, tzinfo=timezone.utc)
+    assert upgraded.metadata.get("order_date_has_time") is True
+    assert len(upgraded.source_pdfs) == 3
+    assert [p.filename for p in upgraded.source_pdfs] == [
+        "Zomato_BLR_Brewing_Co_Order_Summary_8905928892.pdf",
+        "Zomato_BLR_Brewing_Co_Restaurant_Invoice_8905928892.pdf",
+        "Zomato_BLR_Brewing_Co_Platform_Fee_Invoice_8905928892.pdf",
+    ]
+    assert await StoredPDF.count() == 3
+
+
+async def test_sync_bundles_three_district_emails_and_resolves_uber_download_pdf_link(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """District's 3 simultaneous emails merge into one FULL bill with 2 stored PDFs, and Uber captures Download PDF link."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+
+    dist_summary_pdf = make_text_pdf(
+        [
+            "Order Summary and Receipt",
+            "ORDER ID 10000088485596",
+            "Ramayana (U · Hindi · IMAX 3D)",
+            "Movie Ticket    ₹1500.00",
+            "Booking Fee    ₹88.50",
+            "Total    ₹1588.50",
+            "Includes Tax    ₹13.50",
+            "feedback@district.in",
+        ]
+    )
+    dist_charges_pdf = make_text_pdf(
+        [
+            "Tax Invoice",
+            "ORBGEN TECHNOLOGIES PRIVATE LIMITED",
+            "Order ID: 10000088485596",
+            "Booking ID: TUAUDVV",
+            "Cinema Name & Address: PVR Nexus, Bengaluru",
+            "Booking Charge    ₹75.00",
+            "IGST @18%    ₹13.50",
+            "Grand Total    ₹88.50",
+        ]
+    )
+
+    ticket_html = """
+    <html><body>
+      <p>Order ID : 10000088485596</p>
+      <p>Ramayana</p><p>(U) | Hindi | IMAX 3D</p>
+      <table>
+        <tr><td>Booking ID</td><td>TUAUDVV</td></tr>
+        <tr><td>Date &amp; Time</td><td>Sunday, 15 November 2026 | 6:25 PM</td></tr>
+        <tr><td>Theatre</td><td>PVR Nexus, Bengaluru</td></tr>
+        <tr><td>Screen</td><td>AUDI 1 IMAX</td></tr>
+        <tr><td>Seats</td><td>QR - P21</td></tr>
+      </table>
+      <table><tr><td>Tickets</td><td>₹1500</td></tr></table>
+      <table><tr><td>1 x Classic tickets @ ₹1500 each</td><td>₹1500</td></tr></table>
+      <table><tr><td>Taxes &amp; Fees</td><td>₹88.50</td></tr></table>
+      <table><tr><td>Total Amount Paid</td><td>₹1588.50</td></tr></table>
+      <table><tr><td colspan="2">Payment</td></tr><tr><td>Samsung Pay UPI</td><td>₹1588.50</td></tr></table>
+    </body></html>
+    """
+
+    # Seed legacy partial/needs-check District ticket bill + 2 previously SKIPPED companion emails
+    legacy_dist = await Bill(
+        source_service="district",
+        vertical="events",
+        order_ref="TUAUDVV",
+        merchant_name="Ramayana is confirmed",
+        order_date=datetime(2026, 11, 9, 20, 32, tzinfo=timezone.utc),
+        total_paid=1588.5,
+        detail_level=DetailLevel.PARSED_NEEDS_CHECK,
+        source_type=SourceType.EMAIL,
+        source_email_id="msg-dist-ticket",
+        parser_version="1.1.0",
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-dist-ticket",
+        sender="District <noreply@district.in>",
+        subject="It’s Showtime! Your movie ticket for Ramayana is confirmed",
+        received_at=datetime(2026, 11, 9, 20, 32, 31, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="district",
+        bill_id=str(legacy_dist.id),
+        raw_html=ticket_html,
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-dist-summary",
+        sender="District <noreply@district.in>",
+        subject="Bill summary for your movie booking",
+        received_at=datetime(2026, 11, 9, 20, 32, 30, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected="district",
+        has_pdf_attachment=True,
+    ).insert()
+    await ProcessedEmail(
+        gmail_message_id="msg-dist-invoice",
+        sender="District <noreply@district.in>",
+        subject="Invoice for your movie booking",
+        received_at=datetime(2026, 11, 9, 20, 32, 28, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.SKIPPED,
+        service_detected="district",
+        has_pdf_attachment=True,
+    ).insert()
+
+    uber_html = """
+    <html><body>
+      <h2>Total ₹168.68</h2>
+      <p>Uber Auto</p>
+      <p>Pickup: Indiranagar</p>
+      <p>Drop: Koramangala</p>
+      <table>
+        <tr><td>Download the receipt in a PDF format</td><td><a href="https://click.uber.com/f/a/receipt-btn"></a><span>Download PDF</span></td></tr>
+      </table>
+    </body></html>
+    """
+    from app.services import uber_receipt as uber_receipt_mod
+
+    _orig_uber_resolve = uber_receipt_mod.resolve_uber_receipt_pdf
+    direct_uber_pdf_url = "https://riders.uber.com/trips/b203d691-d41b-4311-b5df-f31bb77ad8f9/receipt?contentType=PDF"
+
+    def _uber_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://click.uber.com/f/a/receipt-btn":
+            return httpx.Response(302, headers={"Location": direct_uber_pdf_url})
+        if url == direct_uber_pdf_url:
+            return httpx.Response(
+                302,
+                headers={"Location": f"https://auth.uber.com/v2/?next_url={direct_uber_pdf_url}"},
+            )
+        return httpx.Response(403)
+
+    async def _patched_uber_resolve(
+        html_content: str | None,
+        text_content: str | None = None,
+        *,
+        settings: Settings | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        resolve_dns: bool | None = None,
+    ):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_uber_transport)) as http:
+            return await _orig_uber_resolve(
+                html_content,
+                text_content,
+                settings=settings,
+                http_client=http,
+                resolve_dns=False,
+            )
+
+    monkeypatch.setattr(sync_engine, "resolve_uber_receipt_pdf", _patched_uber_resolve)
+
+    fake_gmail = FakeGmailResource(
+        profile_history_id="9950",
+        initial_ids=[
+            "msg-dist-ticket",
+            "msg-dist-summary",
+            "msg-dist-invoice",
+            "msg-uber-link",
+        ],
+        messages={
+            "msg-dist-ticket": _make_message(
+                "msg-dist-ticket",
+                sender="District <noreply@district.in>",
+                subject="It’s Showtime! Your movie ticket for Ramayana is confirmed",
+                received_at="Mon, 09 Nov 2026 20:32:31 +0000",
+                html=ticket_html,
+            ),
+            "msg-dist-summary": _make_message(
+                "msg-dist-summary",
+                sender="District <noreply@district.in>",
+                subject="Bill summary for your movie booking",
+                received_at="Mon, 09 Nov 2026 20:32:30 +0000",
+                html="<html><body>Please find the order bill summary attached.</body></html>",
+                pdf_filename="bill-summary-10000088485596.pdf",
+                pdf_attachment_id="att-dist-sum",
+            ),
+            "msg-dist-invoice": _make_message(
+                "msg-dist-invoice",
+                sender="District <noreply@district.in>",
+                subject="Invoice for your movie booking",
+                received_at="Mon, 09 Nov 2026 20:32:28 +0000",
+                html="<html><body>Please find your invoice(s) attached.</body></html>",
+                pdf_filename="Charges Invoice - Order 10000088485596 - Ticketnew.pdf",
+                pdf_attachment_id="att-dist-chg",
+            ),
+            "msg-uber-link": _make_message(
+                "msg-uber-link",
+                sender="Uber Receipts <noreply@uber.com>",
+                subject="Your Monday afternoon trip with Uber",
+                received_at="Mon, 30 Nov 2026 10:50:09 +0000",
+                html=uber_html,
+            ),
+        },
+        attachments={
+            ("msg-dist-summary", "att-dist-sum"): dist_summary_pdf,
+            ("msg-dist-invoice", "att-dist-chg"): dist_charges_pdf,
+        },
+    )
+    monkeypatch.setattr(sync_engine, "build_gmail_service", AsyncMock(return_value=fake_gmail))
+
+    resp = await client.post(
+        "/api/sync/trigger",
+        json={"force_full_backfill": True, "upgrade_incomplete": True, "max_results": 20},
+    )
+    assert resp.status_code == 200
+
+    # Strictly ONE unified District bill (no duplicate Rs.88.50 bill!)
+    dist_bills = await Bill.find({"source_service": "district"}).to_list()
+    assert len(dist_bills) == 1
+    dbill = dist_bills[0]
+    assert dbill.merchant_name == "Ramayana"
+    assert dbill.order_ref == "TUAUDVV"
+    assert dbill.detail_level == DetailLevel.FULL
+    assert dbill.total_paid == 1588.5
+    assert [i.name for i in dbill.items] == ["Classic tickets @ ₹1500 each"]
+    assert dbill.charges.convenience_fee == 75.0
+    assert dbill.charges.taxes == 13.5
+    assert dbill.metadata.get("district_order_id") == "10000088485596"
+    assert dbill.metadata.get("venue") == "PVR Nexus, Bengaluru"
+    assert dbill.metadata.get("screen") == "AUDI 1 IMAX"
+    assert dbill.metadata.get("seats") == "QR - P21"
+    assert len(dbill.source_pdfs) == 2
+    assert {p.filename for p in dbill.source_pdfs} == {
+        "District_Ramayana_Bill_Summary_TUAUDVV.pdf",
+        "District_Ramayana_Charges_Invoice_TUAUDVV.pdf",
+    }
+
+    # All 3 companion District emails are PROCESSED and linked to the same unified bill
+    for mid in ("msg-dist-ticket", "msg-dist-summary", "msg-dist-invoice"):
+        pe = await ProcessedEmail.find_one(ProcessedEmail.gmail_message_id == mid)
+        assert pe is not None
+        assert pe.status == ProcessedEmailStatus.PROCESSED
+        assert pe.bill_id == str(dbill.id)
+
+    # Uber bill captures the resolved direct riders.uber.com PDF link cleanly
+    ubill = await Bill.find_one({"source_service": "uber"})
+    assert ubill is not None
+    assert ubill.metadata.get("receipt_pdf_url") == direct_uber_pdf_url
+    assert ubill.metadata.get("receipt_pdf_requires_auth") is True

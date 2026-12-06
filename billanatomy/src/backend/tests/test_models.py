@@ -179,11 +179,11 @@ def test_sync_email_and_merchant_field_validation() -> None:
 
 
 async def test_init_beanie_registers_all_models_and_partial_indexes() -> None:
-    """init_beanie initializes all 6 document models and declares safe partial unique indexes."""
+    """init_beanie initializes all 7 document models and declares safe partial unique indexes."""
     fake_db = InMemoryAsyncDatabase()
     await init_beanie(database=fake_db, document_models=DOCUMENT_MODELS)  # type: ignore[arg-type]
 
-    assert len(DOCUMENT_MODELS) == 6
+    assert len(DOCUMENT_MODELS) == 7
     bill_indexes = await fake_db["bills"].index_information()
     assert bill_indexes["uniq_source_email_id"]["partialFilterExpression"] == {
         "source_email_id": {"$type": "string"}
@@ -192,6 +192,7 @@ async def test_init_beanie_registers_all_models_and_partial_indexes() -> None:
         "order_ref": {"$type": "string"}
     }
     assert "idx_bill_text_search" in bill_indexes
+    assert "uniq_stored_pdf_sha256" in await fake_db["stored_pdfs"].index_information()
     assert "uniq_sync_source" in await fake_db["sync_states"].index_information()
     assert "uniq_gmail_message_id" in await fake_db["processed_emails"].index_information()
     assert "uniq_service_raw_merchant" in await fake_db["merchants"].index_information()
