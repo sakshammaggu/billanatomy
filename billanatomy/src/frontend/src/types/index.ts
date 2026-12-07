@@ -411,6 +411,10 @@ export interface BillFiltersParams {
   tag?: string;
   min_rating?: number;
   source_type?: SourceType;
+  vehicle_type?: string;
+  pickup?: string;
+  drop?: string;
+  has_surge?: boolean;
   search?: string;
   sort_by?: "order_date" | "total_paid" | "created_at" | "user_rating";
   sort_desc?: boolean;

@@ -28,7 +28,13 @@ function getComponentMeta(
     case "delivery_fee":
       return { shortLabel: "Delivery", color: FEE_TYPE_COLORS.delivery };
     case "platform_fee":
-      return { shortLabel: "Platform", color: FEE_TYPE_COLORS.platform };
+      return {
+        shortLabel: "Platform",
+        color:
+          baseColor.toLowerCase() === FEE_TYPE_COLORS.platform.toLowerCase()
+            ? "#F59E0B"
+            : FEE_TYPE_COLORS.platform,
+      };
     case "packaging_fee":
       return { shortLabel: "Packaging", color: "#EA580C" };
     case "surge_fee":
@@ -41,6 +47,8 @@ function getComponentMeta(
       return { shortLabel: "Shipping", color: FEE_TYPE_COLORS.shipping };
     case "small_cart_fee":
       return { shortLabel: "Small cart", color: "#D97706" };
+    case "other_charges":
+      return { shortLabel: fallbackLabel, color: "#78716C" };
     case "taxes":
       return { shortLabel: "Taxes", color: "#2563EB" };
     case "tip":

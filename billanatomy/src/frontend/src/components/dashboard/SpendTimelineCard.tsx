@@ -101,6 +101,7 @@ interface SpendTimelineCardProps {
   title?: string;
   description?: string;
   primaryColor?: string;
+  feesColor?: string;
   primaryLabel?: string;
   emptyMessage?: string;
   className?: string;
@@ -114,6 +115,7 @@ export function SpendTimelineCard({
   title,
   description,
   primaryColor = "#2563EB",
+  feesColor = "#B45309",
   primaryLabel = "Order spend",
   emptyMessage,
   className,
@@ -158,7 +160,10 @@ export function SpendTimelineCard({
               <span>{primaryLabel}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-[#B45309]" />
+              <span
+                className="h-2.5 w-2.5 rounded-xs"
+                style={{ backgroundColor: feesColor }}
+              />
               <span>Fees</span>
             </span>
           </div>
@@ -227,7 +232,7 @@ export function SpendTimelineCard({
                 <Bar
                   dataKey="hiddenFees"
                   stackId="spend"
-                  fill="#B45309"
+                  fill={feesColor}
                   maxBarSize={44}
                   radius={[4, 4, 0, 0]}
                   className={isMonthlyClickable ? "cursor-pointer" : undefined}
