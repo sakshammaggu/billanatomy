@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- **PR 10 — Food Vertical (`/food` & `/food/[service]`)**
+  - **Backend Cost Split Precision & Food Tests (`billanatomy/src/backend`)**:
+    - Refined `_build_cost_split` (`app/services/bill_stats.py`) so `totals_only` bills with upfront coupon discounts restore pre-discount base item spend (`total_paid + upfront_discount - hidden_fees - taxes - tip`) accurately.
+    - Added Food stats tests in `tests/test_bill_api.py` covering `/api/bills/stats/food?service=swiggy` empty subsection response, date-window scoping, restaurant/dish order filters, and totals-only discount cost split (`106 passed`).
+  - **Frontend Food Vertical & Shared Components (`billanatomy/src/frontend`)**:
+    - Added typed `VerticalStatsResponse`, `CostSplitItem`, `MerchantStatItem`, `MerchantStatsResponse`, `TopItemStat`, and vertical metric DTOs (`src/types/index.ts`), plus `fetchVerticalStats`, `fetchMerchantStats`, `useVerticalStats`, and `useMerchantStats` (`src/lib/api.ts`, `src/hooks/useBills.ts`, `src/hooks/index.ts`).
+    - Activated `/food` in `NAV_ITEMS` (`src/lib/constants.ts`) so Sidebar `All Food` and `Zomato` links are live while `Swiggy` keeps its disabled `Soon` badge, Overview insights/bars route directly to `/food`, and `/status` links directly to live vertical pages (`LiveVerticalsGrid.tsx`).
+    - Built reusable `CostSplitStack.tsx` (`src/components/dashboard/`), `BillsPaginationBar.tsx` (`src/components/bills/`), and `BackendStatusBanner.tsx` (`src/components/dashboard/`), and shared `computeMoMTrend`, `scrollToSection`, `computeUpfrontDiscount`, and `computeTotalCharges` helpers (`src/lib/utils.ts`) reused across Overview and Food.
+    - Extended `SpendTimelineCard.tsx` with customizable title, description, primary color (`#0D9488` Food Teal / `#E23744` Zomato), and primary label.
+    - Built Food vertical components (`src/components/food/`): `FoodBreakdownCard` (`Where your money went` stacked bar + discount reality check + clickable `Top restaurants` leaderboard), `FeaturedFoodReceiptCard` (live itemized receipt preview with prev/next stepping, PDF link, and drawer trigger), `TopDishesCard` (most ordered dishes with click-to-filter), `FoodDashboardView`, and `FoodServiceRouteView`.
+    - Added Next.js 16 Cache-Components-safe routes `src/app/food/page.tsx` (`/food`) and `src/app/food/[service]/page.tsx` (`/food/zomato`, `/food/swiggy` rendering `ComingSoonServiceState`, and clean fallback for unknown slugs).
+
 - **PR 9 — Overview Dashboard**
   - **Backend Multi-Detail-Level Filtering (`billanatomy/src/backend`)**:
     - Extended `BillFilters` (`app/schemas/bill.py`), `build_bill_query` (`app/services/bill_service.py`), and `_build_common_filters_dep` (`app/api/bills.py`) to accept comma-separated or repeated `detail_level` values (e.g. `GET /api/bills?detail_level=totals_only,parsed_needs_check`) so clicking the Overview Detail Coverage pill filters orders needing attention accurately.

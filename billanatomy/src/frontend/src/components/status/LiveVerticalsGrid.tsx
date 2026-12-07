@@ -1,7 +1,11 @@
 "use client";
 
+import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
+
 import { VerticalStatusBadge } from "@/components/status/StatusBadges";
 import { Skeleton } from "@/components/ui/skeleton";
+import { isRouteReady } from "@/lib/constants";
 import { formatINR, formatRelativeTime } from "@/lib/utils";
 import type { VerticalLiveStatus } from "@/types";
 
@@ -51,9 +55,19 @@ export function LiveVerticalsGrid({
                   className="h-3 w-3 shrink-0 rounded-full"
                   style={{ backgroundColor: vertical.color }}
                 />
-                <span className="truncate text-sm font-semibold text-foreground">
-                  {vertical.label}
-                </span>
+                {isRouteReady(vertical.href) ? (
+                  <Link
+                    href={vertical.href}
+                    className="inline-flex min-w-0 items-center gap-1 truncate text-sm font-semibold text-foreground hover:text-primary hover:underline"
+                  >
+                    <span className="truncate">{vertical.label}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                  </Link>
+                ) : (
+                  <span className="truncate text-sm font-semibold text-foreground">
+                    {vertical.label}
+                  </span>
+                )}
               </div>
               <VerticalStatusBadge status={vertical.operational_status} />
             </div>

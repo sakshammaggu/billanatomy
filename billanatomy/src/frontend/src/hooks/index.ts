@@ -6,8 +6,10 @@ export {
   useBillDetail,
   useBills,
   useFeeStats,
+  useMerchantStats,
   useOverviewStats,
   useTimelineStats,
+  useVerticalStats,
 } from "./useBills";
 export { SYNC_STATUS_SWR_KEY, useSyncStatus } from "./useSyncStatus";
 export { SYSTEM_STATUS_SWR_KEY, useSystemStatus } from "./useSystemStatus";

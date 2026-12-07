@@ -10,11 +10,8 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  AlertTriangle,
   Calculator,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Filter,
   IndianRupee,
   Percent,
@@ -27,8 +24,13 @@ import {
 import { useSWRConfig } from "swr";
 
 import { GmailConnectionCard } from "@/components/auth";
-import { BillCard, OrderDetailDrawer } from "@/components/bills";
 import {
+  BillCard,
+  BillsPaginationBar,
+  OrderDetailDrawer,
+} from "@/components/bills";
+import {
+  BackendStatusBanner,
   BillListSkeleton,
   DetailCoverageBadge,
   EmptyState,
@@ -65,12 +67,14 @@ import {
 import { getApiErrorMessage, uploadBillPdf } from "@/lib/api";
 import { VERTICAL_META, isRouteReady } from "@/lib/constants";
 import {
+  computeMoMTrend,
   formatINR,
   formatMonthLabel,
   formatRelativeTime,
   getLocalTimezoneOffsetMinutes,
   getMonthDateBounds,
   isValidMonthKey,
+  scrollToSection,
   shiftMonthKey,
 } from "@/lib/utils";
 import type { Vertical } from "@/types";
@@ -83,7 +87,6 @@ const SUBSECTION_VERTICALS: Array<{ id: Vertical; label: string }> = [
 ];
 
 const ALL_VERTICAL_IDS = new Set<string>(Object.keys(VERTICAL_META));
-const PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
 const NOOP_SUBSCRIBE = () => () => {};
 const getServerTzOffset = () => 330;
 
@@ -148,40 +151,6 @@ function UrlOverviewSync({
   }, [queryKey, searchParams, onApplyUrlState]);
 
   return null;
-}
-
-function computeMoMTrend(
-  current: number | undefined,
-  previous: number | undefined,
-  prevShortLabel: string | null
-): {
-  trend?: string;
-  direction: "up" | "down" | "neutral";
-} {
-  if (
-    current === undefined ||
-    previous === undefined ||
-    previous <= 0 ||
-    !prevShortLabel
-  ) {
-    return { direction: "neutral" };
-  }
-  const pct = Math.round(((current - previous) / previous) * 100);
-  if (pct === 0) {
-    return { trend: `0% vs ${prevShortLabel}`, direction: "neutral" };
-  }
-  const sign = pct > 0 ? "+" : "";
-  return {
-    trend: `${sign}${pct}% vs ${prevShortLabel}`,
-    direction: pct > 0 ? "up" : "down",
-  };
-}
-
-function scrollToSection(id: string) {
-  const el = document.getElementById(id);
-  if (el) {
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
 }
 
 export default function HomePage() {
@@ -611,39 +580,16 @@ export default function HomePage() {
         </div>
 
         {/* Backend / DB outage banner */}
-        {(healthError || (health && health.db !== "connected") || overviewError) && (
-          <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/80 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-              <div>
-                <p className="font-medium">
-                  {healthError
-                    ? "FastAPI backend is unreachable"
-                    : "MongoDB connection is currently degraded"}
-                </p>
-                <p className="mt-0.5 text-xs opacity-90">
-                  {overviewError
-                    ? getApiErrorMessage(
-                        overviewError,
-                        "Start MongoDB and FastAPI to view live spending analytics."
-                      )
-                    : "Start your MongoDB service and FastAPI backend, then retry."}
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void mutateHealth();
-                void mutateGlobal(isBillsCacheKey);
-              }}
-            >
-              Retry Connection
-            </Button>
-          </div>
-        )}
+        <BackendStatusBanner
+          health={health}
+          healthError={healthError}
+          apiError={overviewError}
+          fallbackMessage="Start MongoDB and FastAPI to view live spending analytics."
+          onRetry={() => {
+            void mutateHealth();
+            void mutateGlobal(isBillsCacheKey);
+          }}
+        />
 
         {/* Primary Spending KPI Row */}
         <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -975,96 +921,18 @@ export default function HomePage() {
                   />
                 ))}
 
-                {(() => {
-                  const totalPages = Math.max(
-                    1,
-                    Math.ceil(billsData.total / pageSize)
-                  );
-                  const startIdx =
-                    billsData.total === 0 ? 0 : (page - 1) * pageSize + 1;
-                  const endIdx = Math.min(
-                    billsData.total,
-                    startIdx + billsData.items.length - 1
-                  );
-                  return (
-                    <div className="flex flex-col gap-2.5 border-t border-border/70 pt-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span>
-                          Showing {startIdx}–{endIdx} of {billsData.total}{" "}
-                          orders
-                        </span>
-                        <span className="text-muted-foreground/40">·</span>
-                        <span>
-                          Page total:{" "}
-                          <strong className="font-semibold tabular-nums text-foreground">
-                            {formatINR(
-                              billsData.items.reduce(
-                                (acc, b) => acc + b.total_paid,
-                                0
-                              ),
-                              { showDecimals: true }
-                            )}
-                          </strong>
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex items-center gap-1">
-                          <span className="mr-0.5 text-[11px]">Show</span>
-                          {PAGE_SIZE_OPTIONS.map((sizeOpt) => (
-                            <Button
-                              key={sizeOpt}
-                              type="button"
-                              size="xs"
-                              variant={
-                                pageSize === sizeOpt ? "secondary" : "ghost"
-                              }
-                              onClick={() => {
-                                setPageSize(sizeOpt);
-                                setPage(1);
-                              }}
-                              className="h-6 px-2 text-[11px]"
-                            >
-                              {sizeOpt}
-                            </Button>
-                          ))}
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={page <= 1}
-                            onClick={() => setPage((p) => Math.max(1, p - 1))}
-                            aria-label="Previous page"
-                            className="h-7 gap-1 px-2"
-                          >
-                            <ChevronLeft className="h-3.5 w-3.5" />
-                            <span>Prev</span>
-                          </Button>
-                          <span className="px-1.5 text-[11px] font-medium tabular-nums text-foreground">
-                            Page {page} of {totalPages}
-                          </span>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={!billsData.has_more && page >= totalPages}
-                            onClick={() =>
-                              setPage((p) => Math.min(totalPages, p + 1))
-                            }
-                            aria-label="Next page"
-                            className="h-7 gap-1 px-2"
-                          >
-                            <span>Next</span>
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
+                <BillsPaginationBar
+                  items={billsData.items}
+                  total={billsData.total}
+                  page={page}
+                  pageSize={pageSize}
+                  hasMore={billsData.has_more}
+                  onPageChange={setPage}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
+                    setPage(1);
+                  }}
+                />
               </div>
             )}
           </CardContent>

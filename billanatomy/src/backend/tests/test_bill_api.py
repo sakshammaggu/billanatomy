@@ -613,6 +613,32 @@ async def test_vertical_stats_across_food_rides_quick_commerce_and_events(
     assert food["cost_split"][0]["component"] == "base_items"
     assert food["cost_split"][0]["amount"] == 540.0
 
+    # Food subsection for coming-soon Swiggy returns clean empty stats
+    swiggy_empty = (await client.get("/api/bills/stats/food?service=swiggy")).json()
+    assert swiggy_empty["vertical"] == "food"
+    assert swiggy_empty["service_scope"] == "swiggy"
+    assert swiggy_empty["bill_count"] == 0
+    assert swiggy_empty["total_spend"] == 0.0
+    assert swiggy_empty["cost_split"] == []
+
+    # Food date window + restaurant/dish order filtering
+    food_nov = (
+        await client.get(
+            "/api/bills/stats/food?service=zomato&date_from=2026-11-01&date_to=2026-11-10"
+        )
+    ).json()
+    assert food_nov["bill_count"] == 1
+    assert food_nov["total_spend"] == 440.0
+    by_merchant = (
+        await client.get("/api/bills?vertical=food&merchant=Biryani%20Blues")
+    ).json()
+    assert by_merchant["total"] == 2
+    by_dish = (
+        await client.get("/api/bills?vertical=food&search=Gulab%20Jamun")
+    ).json()
+    assert by_dish["total"] == 1
+    assert by_dish["items"][0]["order_ref"] == "ZOM-101"
+
     # 2. Rides vertical (verifies cost/km excludes distance-less ride UBR-202!)
     rides = (await client.get("/api/bills/stats/rides?service=uber")).json()
     assert rides["total_spend"] == 400.0
@@ -670,6 +696,34 @@ async def test_vertical_stats_across_food_rides_quick_commerce_and_events(
     assert ei["avg_convenience_fee"] == 90.0
     assert ei["spend_by_type"][0]["event_type"] == "movies"
     assert ei["top_venues"][0]["venue"] == "PVR Phoenix IMAX"
+
+
+async def test_food_cost_split_handles_totals_only_bill_with_discount(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Food cost split restores pre-discount base item spend for totals-only bills with coupons."""
+    client, _ = bill_api_client
+    await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="ZOM-TOTALS-DISC",
+        merchant_name="Truffles",
+        order_date=datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc),
+        items=[],
+        charges=BillCharges(delivery_fee=40.0, platform_fee=10.0, taxes=20.0),
+        discounts=BillDiscounts(coupon_code="SAVE50", coupon_discount=50.0),
+        total_paid=320.0,  # implies base food = 320 + 50 - (40 + 10 + 20) = 300.0
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.MANUAL,
+    ).insert()
+
+    food = (await client.get("/api/bills/stats/food?service=zomato")).json()
+    split_by_key = {item["component"]: item["amount"] for item in food["cost_split"]}
+    assert split_by_key["base_items"] == 300.0
+    assert split_by_key["delivery_fee"] == 40.0
+    assert split_by_key["platform_fee"] == 10.0
+    assert split_by_key["taxes"] == 20.0
+    assert round(sum(item["share_pct"] for item in food["cost_split"]), 1) == 100.0
 
 
 async def test_uploaded_and_legacy_pdfs_stored_and_served_with_proper_names(

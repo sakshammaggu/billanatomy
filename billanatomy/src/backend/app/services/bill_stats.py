@@ -913,7 +913,13 @@ def _build_cost_split(
             base_items_total = round_currency(base_items_total + doc_items_sum)
         else:
             total_paid = float(doc.get("total_paid") or 0.0)
-            inferred_base = max(0.0, total_paid - hidden_fees - taxes - tip)
+            total_discount, coupon_discount, cashback, other_discount = _extract_doc_discounts(doc)
+            upfront_discount = (
+                round_currency(coupon_discount + other_discount)
+                if (coupon_discount + other_discount) > 0.0
+                else round_currency(max(0.0, total_discount - cashback))
+            )
+            inferred_base = max(0.0, total_paid + upfront_discount - hidden_fees - taxes - tip)
             base_items_total = round_currency(base_items_total + inferred_base)
 
     components: list[tuple[str, float]] = [("base_items", base_items_total)]

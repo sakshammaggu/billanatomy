@@ -6,10 +6,14 @@ import {
   fetchBillById,
   fetchBills,
   fetchFeeStats,
+  fetchMerchantStats,
   fetchOverviewStats,
   fetchTimelineStats,
+  fetchVerticalStats,
   type FeeStatsQueryParams,
+  type MerchantStatsQueryParams,
   type TimelineStatsQueryParams,
+  type VerticalStatsQueryParams,
 } from "@/lib/api";
 import type {
   AggregationResponse,
@@ -17,7 +21,9 @@ import type {
   BillFiltersParams,
   BillListResponse,
   FeeStatsResponse,
+  MerchantStatsResponse,
   TimelineStatsResponse,
+  VerticalStatsResponse,
 } from "@/types";
 
 export const BILLS_SWR_PREFIX = "api-bills";
@@ -85,6 +91,35 @@ export function useTimelineStats(params?: TimelineStatsQueryParams | null) {
   return useSWR<TimelineStatsResponse>(
     params === null ? null : [`${BILLS_SWR_PREFIX}-timeline`, serializedParams],
     () => fetchTimelineStats(params ?? undefined),
+    {
+      revalidateOnFocus: true,
+      shouldRetryOnError: false,
+    }
+  );
+}
+
+export function useMerchantStats(params?: MerchantStatsQueryParams | null) {
+  const serializedParams = params ? JSON.stringify(params) : "";
+  return useSWR<MerchantStatsResponse>(
+    params === null ? null : [`${BILLS_SWR_PREFIX}-merchants`, serializedParams],
+    () => fetchMerchantStats(params ?? undefined),
+    {
+      revalidateOnFocus: true,
+      shouldRetryOnError: false,
+    }
+  );
+}
+
+export function useVerticalStats(
+  vertical: string | null,
+  params?: VerticalStatsQueryParams | null
+) {
+  const serializedParams = params ? JSON.stringify(params) : "";
+  return useSWR<VerticalStatsResponse>(
+    !vertical || params === null
+      ? null
+      : [`${BILLS_SWR_PREFIX}-vertical-${vertical}`, serializedParams],
+    () => fetchVerticalStats(vertical as string, params ?? undefined),
     {
       revalidateOnFocus: true,
       shouldRetryOnError: false,

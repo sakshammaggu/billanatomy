@@ -12,6 +12,7 @@ import type {
   FeeStatsResponse,
   GoogleAuthUrlResponse,
   HealthStatus,
+  MerchantStatsResponse,
   PDFUploadResponse,
   ProcessedEmailListResponse,
   SyncStatusOverview,
@@ -19,6 +20,7 @@ import type {
   SyncTriggerResponse,
   SystemStatusResponse,
   TimelineStatsResponse,
+  VerticalStatsResponse,
 } from "@/types";
 
 export const API_BASE_URL =
@@ -287,6 +289,54 @@ export async function fetchTimelineStats(
 ): Promise<TimelineStatsResponse> {
   const response = await apiClient.get<TimelineStatsResponse>(
     "/api/bills/stats/timeline",
+    { params }
+  );
+  return response.data;
+}
+
+export interface MerchantStatsQueryParams
+  extends Omit<BillFiltersParams, "sort_by" | "sort_desc" | "page" | "limit"> {
+  limit?: number;
+  sort_by?:
+    | "total_spend"
+    | "order_count"
+    | "avg_order_value"
+    | "last_order_date"
+    | "avg_rating";
+}
+
+/**
+ * Fetch top canonical merchants ranked by spend, orders, AOV, or rating.
+ */
+export async function fetchMerchantStats(
+  params?: MerchantStatsQueryParams
+): Promise<MerchantStatsResponse> {
+  const response = await apiClient.get<MerchantStatsResponse>(
+    "/api/bills/stats/merchants",
+    { params }
+  );
+  return response.data;
+}
+
+export interface VerticalStatsQueryParams
+  extends Omit<
+    BillFiltersParams,
+    "vertical" | "sort_by" | "sort_desc" | "page" | "limit"
+  > {
+  merchants_limit?: number;
+  items_limit?: number;
+  tz_offset_minutes?: number;
+}
+
+/**
+ * Fetch vertical-specific KPIs, cost split, top merchants, top items, and domain insights.
+ */
+export async function fetchVerticalStats(
+  vertical: string,
+  params?: VerticalStatsQueryParams
+): Promise<VerticalStatsResponse> {
+  const response = await apiClient.get<VerticalStatsResponse>(
+    `/api/bills/stats/${encodeURIComponent(vertical)}`,
     { params }
   );
   return response.data;
