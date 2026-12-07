@@ -1427,7 +1427,7 @@ class PDFBillParser(BaseEmailParser):
         payment_method = extract_payment_method(body_text, signals.pairs)
 
         if service == ServiceName.UBER.value:
-            vehicle_type = _detect_vehicle_type(body_text, title_hint)
+            vehicle_type = _detect_vehicle_type(body_text, title_hint, lines)
             order_ref = extract_order_ref(body_text, _UBER_TRIP_REF_PATTERNS)
             order_date, has_order_time = extract_datetime_with_precision(
                 body_text,

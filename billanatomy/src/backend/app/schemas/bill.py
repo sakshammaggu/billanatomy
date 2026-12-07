@@ -161,6 +161,10 @@ class BillFilters(BaseModel):
     tags: list[str] | None = None
     min_rating: int | None = Field(default=None, ge=1, le=5)
     source_type: SourceType | None = None
+    vehicle_type: str | None = None
+    pickup: str | None = None
+    drop: str | None = None
+    has_surge: bool | None = None
     search: str | None = None
 
     @field_validator("service")
@@ -238,7 +242,7 @@ class BillFilters(BaseModel):
         normalized = normalize_tags(value)
         return normalized or None
 
-    @field_validator("merchant", "tag", "search", mode="before")
+    @field_validator("merchant", "tag", "search", "vehicle_type", "pickup", "drop", mode="before")
     @classmethod
     def clean_text_filters(cls, value: str | None) -> str | None:
         """Strip whitespace from text filters."""

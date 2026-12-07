@@ -129,9 +129,25 @@ def _build_common_filters_dep(
     ),
     min_rating: int | None = Query(default=None, ge=1, le=5),
     source_type: SourceType | None = Query(default=None),
+    vehicle_type: str | None = Query(
+        default=None,
+        description="Filter rides by exact vehicle/product name (e.g. Uber Premier, Auto Saver).",
+    ),
+    pickup: str | None = Query(
+        default=None,
+        description="Filter rides by exact pickup location.",
+    ),
+    drop: str | None = Query(
+        default=None,
+        description="Filter rides by exact drop location.",
+    ),
+    has_surge: bool | None = Query(
+        default=None,
+        description="Filter bills with non-zero surge fees (`true`) or zero surge fees (`false`).",
+    ),
     search: str | None = Query(
         default=None,
-        description="Case-insensitive search across merchant, order_ref, notes, and line items.",
+        description="Case-insensitive search across merchant, order_ref, notes, items, and ride metadata.",
     ),
 ) -> BillFilters:
     """Parse and validate bill filters excluding vertical path collisions."""
@@ -178,6 +194,10 @@ def _build_common_filters_dep(
             tags=tags if tags and len(tags) > 1 else None,
             min_rating=min_rating,
             source_type=source_type,
+            vehicle_type=vehicle_type,
+            pickup=pickup,
+            drop=drop,
+            has_surge=has_surge,
             search=search,
         )
     except (ValidationError, ValueError) as exc:

@@ -32,13 +32,15 @@ _UBER_DEF = SERVICE_CATALOG[ServiceName.UBER]
 _UBER_SUBJECT_KEYWORDS = DEFAULT_RECEIPT_SUBJECT_KEYWORDS + ("trip", "ride", "uber")
 
 _UBER_TRIP_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\btrip\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
-    re.compile(r"\bride\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
-    re.compile(r"\breceipt\s*#\s*([A-Z0-9][A-Z0-9\-]{3,36})\b", re.IGNORECASE),
+    re.compile(r"\btrip\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,40})\b", re.IGNORECASE),
+    re.compile(r"\bride\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,40})\b", re.IGNORECASE),
+    re.compile(r"\bpurchase\s*(?:id|no\.?|number|#)\s*[:\-]?\s*#?([A-Z0-9][A-Z0-9\-]{3,40})\b", re.IGNORECASE),
+    re.compile(r"\breceipt\s*#\s*([A-Z0-9][A-Z0-9\-]{3,40})\b", re.IGNORECASE),
 )
 
 _VEHICLE_TYPES: tuple[str, ...] = (
     "Uber Go Sedan",
+    "Uber Go AC",
     "Uber Intercity",
     "Uber Premier",
     "Uber Comfort",
@@ -49,13 +51,56 @@ _VEHICLE_TYPES: tuple[str, ...] = (
     "Uber Black",
     "Uber Auto",
     "Auto Saver",
+    "Non AC Saver",
     "Uber Moto",
     "Uber Courier",
     "Uber Pool",
     "Uber XL",
     "Uber Pet",
     "Uber Go",
+    "Uber Metro",
 )
+
+_VEHICLE_ALIASES: dict[str, str] = {
+    "auto": "Uber Auto",
+    "uber auto": "Uber Auto",
+    "auto saver": "Auto Saver",
+    "non ac saver": "Non AC Saver",
+    "non-ac saver": "Non AC Saver",
+    "comfort": "Uber Comfort",
+    "uber comfort": "Uber Comfort",
+    "premier": "Uber Premier",
+    "uber premier": "Uber Premier",
+    "moto": "Uber Moto",
+    "uber moto": "Uber Moto",
+    "go": "Uber Go",
+    "uber go": "Uber Go",
+    "uber go ac": "Uber Go AC",
+    "go ac": "Uber Go AC",
+    "go sedan": "Uber Go Sedan",
+    "uber go sedan": "Uber Go Sedan",
+    "xl": "Uber XL",
+    "uber xl": "Uber XL",
+    "pool": "Uber Pool",
+    "uber pool": "Uber Pool",
+    "intercity": "Uber Intercity",
+    "uber intercity": "Uber Intercity",
+    "rentals": "Uber Rentals",
+    "uber rentals": "Uber Rentals",
+    "shuttle": "Uber Shuttle",
+    "uber shuttle": "Uber Shuttle",
+    "reserve": "Uber Reserve",
+    "uber reserve": "Uber Reserve",
+    "green": "Uber Green",
+    "uber green": "Uber Green",
+    "black": "Uber Black",
+    "uber black": "Uber Black",
+    "courier": "Uber Courier",
+    "uber courier": "Uber Courier",
+    "pet": "Uber Pet",
+    "uber pet": "Uber Pet",
+    "uber metro": "Uber Metro",
+}
 
 _DISTANCE_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:km|kms|kilometre[s]?|kilometer[s]?)\b", re.IGNORECASE)
 _DURATION_RE = re.compile(
@@ -80,12 +125,40 @@ _DRIVER_RE = re.compile(
 _INCLUSIVE_TAX_RE = re.compile(r"\b(?:incl\.?|inclusive|included|tax\s+breakup|gst\s+breakup)\b", re.IGNORECASE)
 
 
-def _detect_vehicle_type(text: str, subject: str) -> str:
-    """Detect the specific Uber ride product (e.g., Uber Go, Uber Auto) from receipt text."""
+def _normalize_vehicle_label(raw_label: str) -> str:
+    """Normalize known Uber India product names (e.g. 'Auto' -> 'Uber Auto')."""
+    cleaned = clean_text(raw_label)
+    if not cleaned:
+        return "Uber Trip"
+    return _VEHICLE_ALIASES.get(cleaned.lower(), cleaned)
+
+
+def _detect_vehicle_type(
+    text: str,
+    subject: str,
+    lines: list[str] | None = None,
+) -> str:
+    """Detect the specific Uber ride product (e.g., Uber Go AC, Uber Auto, Auto Saver) from receipt text."""
     combined = f"{subject}\n{text}"
+    if re.search(r"\b(?:metro\s+ticket|public\s+transport\s+ticket)\b", combined, re.IGNORECASE):
+        return "Uber Metro"
+
+    if lines:
+        for idx, line in enumerate(lines):
+            if clean_text(line).lower() == "trip details" and idx + 1 < len(lines):
+                candidate = clean_text(lines[idx + 1])
+                if (
+                    candidate
+                    and len(candidate) <= 48
+                    and not _DISTANCE_RE.search(candidate)
+                    and not _TIMELINE_ONLY_TIME_RE.match(candidate)
+                    and not candidate.lower().startswith("license plate")
+                ):
+                    return _normalize_vehicle_label(candidate)
+
     for product in _VEHICLE_TYPES:
         if re.search(rf"\b{re.escape(product)}\b", combined, re.IGNORECASE):
-            return product
+            return _normalize_vehicle_label(product)
     return "Uber Trip"
 
 
@@ -163,6 +236,7 @@ def extract_uber_financials(
 ) -> tuple[list[BillItem], BillCharges, BillDiscounts, float | None]:
     """Extract ride fare items, surcharges, taxes, discounts, and payable total from Uber rows."""
     granular_fare_items: list[BillItem] = []
+    addon_fare_items: list[BillItem] = []
     summary_fare_item: BillItem | None = None
 
     surge_fee = 0.0
@@ -211,9 +285,23 @@ def extract_uber_financials(
                 )
             continue
 
+        if any(k in low for k in ("wait time", "waiting charge", "waiting fee")):
+            amt = parse_inr_amount(value, allow_bare_number=True)
+            if amt is not None and amt > 0:
+                addon_fare_items.append(
+                    BillItem(
+                        name=clean_text(label)[:240],
+                        quantity=1,
+                        unit_price=amt,
+                        line_total=amt,
+                        category="ride_fare",
+                    )
+                )
+            continue
+
         if low == "time" or any(
             k in low
-            for k in ("base fare", "minimum fare", "distance", "time charge", "ride time", "wait time")
+            for k in ("base fare", "minimum fare", "distance", "time charge", "ride time")
         ):
             amt = parse_inr_amount(value, allow_bare_number=True)
             if amt is not None and amt > 0:
@@ -310,11 +398,12 @@ def extract_uber_financials(
             if amounts:
                 total_paid = amounts[-1]
 
-    items = (
-        granular_fare_items
-        if granular_fare_items
-        else ([summary_fare_item] if summary_fare_item else [])
-    )
+    if granular_fare_items:
+        items = [*granular_fare_items, *addon_fare_items]
+    elif summary_fare_item:
+        items = [summary_fare_item, *addon_fare_items]
+    else:
+        items = addon_fare_items
     taxes = resolve_tax_total(explicit_tax_total, tax_components)
     charges = BillCharges(
         platform_fee=platform_fee,
@@ -337,7 +426,7 @@ class UberEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.UBER.value
     vertical: str = Vertical.RIDES.value
-    parser_version: str = "1.2.0"
+    parser_version: str = "1.3.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for transactional Uber trip receipts while filtering promos/OTPs."""
@@ -370,7 +459,7 @@ class UberEmailParser(BaseEmailParser):
             return None
         pairs = extract_label_value_pairs(soup, html_content)
 
-        vehicle_type = _detect_vehicle_type(body_text, subject)
+        vehicle_type = _detect_vehicle_type(body_text, subject, lines)
         order_ref = extract_order_ref(body_text, _UBER_TRIP_REF_PATTERNS) or extract_order_ref(
             subject, _UBER_TRIP_REF_PATTERNS
         )

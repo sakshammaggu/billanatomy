@@ -63,6 +63,10 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
         query["is_reviewed"] = filters.is_reviewed
     if filters.source_type is not None:
         query["source_type"] = filters.source_type.value
+    if filters.has_surge is True:
+        query["charges.surge_fee"] = {"$gt": 0.0}
+    elif filters.has_surge is False:
+        query["charges.surge_fee"] = {"$lte": 0.0}
     if filters.min_rating is not None:
         query["user_rating"] = {"$gte": filters.min_rating}
 
@@ -105,6 +109,29 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
             }
         )
 
+    if filters.vehicle_type:
+        vehicle_pattern = rf"^\s*{re.escape(filters.vehicle_type)}\s*$"
+        and_clauses.append(
+            {
+                "$or": [
+                    {"metadata.vehicle_type": {"$regex": vehicle_pattern, "$options": "i"}},
+                    {"merchant_name": {"$regex": vehicle_pattern, "$options": "i"}},
+                ]
+            }
+        )
+
+    if filters.pickup:
+        pickup_pattern = rf"^\s*{re.escape(filters.pickup)}\s*$"
+        and_clauses.append(
+            {"metadata.pickup": {"$regex": pickup_pattern, "$options": "i"}}
+        )
+
+    if filters.drop:
+        drop_pattern = rf"^\s*{re.escape(filters.drop)}\s*$"
+        and_clauses.append(
+            {"metadata.drop": {"$regex": drop_pattern, "$options": "i"}}
+        )
+
     if filters.search:
         pattern = re.escape(filters.search)
         and_clauses.append(
@@ -115,6 +142,10 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
                     {"order_ref": {"$regex": pattern, "$options": "i"}},
                     {"user_notes": {"$regex": pattern, "$options": "i"}},
                     {"items.name": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.pickup": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.drop": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.vehicle_type": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.driver_name": {"$regex": pattern, "$options": "i"}},
                 ]
             }
         )

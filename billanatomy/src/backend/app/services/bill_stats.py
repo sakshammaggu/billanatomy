@@ -977,6 +977,19 @@ def _build_food_insights(
     )
 
 
+def _parse_positive_float(raw_value: Any) -> float | None:
+    """Parse a positive float from numeric or string metadata while ignoring booleans."""
+    if raw_value is None or isinstance(raw_value, bool):
+        return None
+    try:
+        parsed = float(raw_value)
+    except (TypeError, ValueError):
+        return None
+    if parsed <= 0.0:
+        return None
+    return parsed
+
+
 def _build_rides_insights(
     docs: list[dict[str, Any]],
     *,
@@ -1005,17 +1018,17 @@ def _build_rides_insights(
         meta = doc.get("metadata")
         metadata = meta if isinstance(meta, dict) else {}
 
-        raw_dist = metadata.get("distance_km")
+        parsed_dist = _parse_positive_float(metadata.get("distance_km"))
         distance: float | None = None
-        if isinstance(raw_dist, (int, float)) and float(raw_dist) > 0.0:
-            distance = round(float(raw_dist), 2)
+        if parsed_dist is not None:
+            distance = round(parsed_dist, 2)
             total_distance = round(total_distance + distance, 2)
             spend_with_distance = round_currency(spend_with_distance + spend)
             rides_with_distance += 1
 
-        raw_dur = metadata.get("duration_minutes")
-        if isinstance(raw_dur, (int, float)) and int(raw_dur) > 0:
-            total_duration += int(raw_dur)
+        parsed_dur = _parse_positive_float(metadata.get("duration_minutes"))
+        if parsed_dur is not None and int(round(parsed_dur)) > 0:
+            total_duration += int(round(parsed_dur))
 
         order_date = ensure_utc(doc["order_date"])
         local_hour = (order_date + offset_delta).hour
@@ -1062,7 +1075,10 @@ def _build_rides_insights(
                 r_bucket["dist_sum"] = round(r_bucket["dist_sum"] + distance, 2)
                 r_bucket["dist_count"] += 1
 
-        vehicle = str(metadata.get("vehicle_type") or doc.get("merchant_name") or "Unknown").strip()
+        vehicle = (
+            str(metadata.get("vehicle_type") or doc.get("merchant_name") or "").strip()
+            or "Unknown"
+        )
         v_bucket = vehicle_acc.setdefault(
             vehicle.lower(),
             {
