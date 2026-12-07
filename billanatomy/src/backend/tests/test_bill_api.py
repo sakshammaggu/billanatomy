@@ -829,3 +829,145 @@ async def test_uploaded_and_legacy_pdfs_stored_and_served_with_proper_names(
     assert fetched_pdf.status_code == 200
     assert fetched_pdf.content == att_bytes
     assert await StoredPDF.find_one(StoredPDF.sha256 == att_sha) is not None
+
+
+async def test_rides_stats_subsection_scoping_hourly_ist_and_ride_filters(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Rides stats support Rapido coming-soon empty state, IST hourly buckets, and ride list filters."""
+    client, _ = bill_api_client
+    await _seed_rich_dataset()
+
+    # Additional Uber Go + Uber Go Sedan rides to verify exact vehicle_type & route filtering
+    await Bill(
+        source_service="uber",
+        vertical="rides",
+        order_ref="UBR-203",
+        merchant_name="Uber Go",
+        order_date=datetime(2026, 11, 14, 4, 30, tzinfo=timezone.utc),  # 10:00 IST
+        items=[BillItem(name="Uber Go Fare", quantity=1, unit_price=150.0, line_total=150.0)],
+        charges=BillCharges(other_charges=10.0, taxes=8.0),
+        discounts=BillDiscounts(),
+        total_paid=168.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "vehicle_type": "Uber Go",
+            "pickup": "Koramangala 4th Block",
+            "drop": "Kempegowda International Airport",
+            "distance_km": 42.0,
+            "duration_minutes": 65,
+            "driver_name": "Suresh",
+        },
+    ).insert()
+    await Bill(
+        source_service="uber",
+        vertical="rides",
+        order_ref="UBR-204",
+        merchant_name="Uber Go Sedan",
+        order_date=datetime(2026, 11, 15, 13, 0, tzinfo=timezone.utc),  # 18:30 IST
+        items=[BillItem(name="Uber Go Sedan Fare", quantity=1, unit_price=240.0, line_total=240.0)],
+        charges=BillCharges(surge_fee=40.0, taxes=14.0),
+        discounts=BillDiscounts(coupon_code="RIDE20", coupon_discount=20.0),
+        total_paid=274.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "vehicle_type": "Uber Go Sedan",
+            "pickup": "Koramangala 4th Block",
+            "drop": "Whitefield",
+            "distance_km": "18.0",
+            "duration_minutes": 45,
+            "driver_name": "Mahesh",
+        },
+    ).insert()
+
+    # Coming-soon Rapido subsection returns clean empty stats
+    rapido_empty = (await client.get("/api/bills/stats/rides?service=rapido")).json()
+    assert rapido_empty["vertical"] == "rides"
+    assert rapido_empty["service_scope"] == "rapido"
+    assert rapido_empty["bill_count"] == 0
+    assert rapido_empty["total_spend"] == 0.0
+    assert rapido_empty["cost_split"] == []
+    assert rapido_empty["rides_insights"]["avg_cost_per_km"] is None
+    assert rapido_empty["rides_insights"]["cost_per_km_by_hour"] == []
+    assert rapido_empty["rides_insights"]["frequent_routes"] == []
+
+    # Uber subsection with IST timezone (+330)
+    rides_ist = (
+        await client.get("/api/bills/stats/rides?service=uber&tz_offset_minutes=330")
+    ).json()
+    assert rides_ist["bill_count"] == 4
+    # 260 + 140 + 168 + 274 = 842.0
+    assert rides_ist["total_spend"] == 842.0
+    ri = rides_ist["rides_insights"]
+    # Distance rides: UBR-201 (10km, 260), UBR-203 (42km, 168), UBR-204 (18km, 274) => 70km, 702.0 => 10.03/km
+    assert ri["total_distance_km"] == 70.0
+    assert ri["rides_with_distance_count"] == 3
+    assert ri["avg_cost_per_km"] == 10.03
+    assert ri["total_surge_fee"] == 100.0
+    assert ri["surge_rides_count"] == 2
+    assert ri["surge_rides_pct"] == 50.0
+    assert [h["hour"] for h in ri["cost_per_km_by_hour"]] == [0, 10, 14, 18]
+    hour_14 = next(h for h in ri["cost_per_km_by_hour"] if h["hour"] == 14)
+    assert hour_14["avg_cost_per_km"] == 26.0
+    hour_0 = next(h for h in ri["cost_per_km_by_hour"] if h["hour"] == 0)
+    assert hour_0["avg_cost_per_km"] is None
+    assert hour_0["avg_fare"] == 140.0
+
+    # Date-window scoping
+    nov_rides = (
+        await client.get(
+            "/api/bills/stats/rides?service=uber&date_from=2026-11-01&date_to=2026-11-30"
+        )
+    ).json()
+    assert nov_rides["bill_count"] == 3
+    assert nov_rides["total_spend"] == 702.0
+    nov_split = {item["component"]: item["amount"] for item in nov_rides["cost_split"]}
+    assert nov_split["base_items"] == 570.0
+    assert nov_split["surge_fee"] == 100.0
+    assert nov_split["platform_fee"] == 10.0
+    assert nov_split["other_charges"] == 10.0
+    assert nov_split["taxes"] == 32.0
+
+    # Exact vehicle_type filter distinguishes "Uber Go" from "Uber Go Sedan"
+    go_only = (
+        await client.get("/api/bills?vertical=rides&vehicle_type=Uber%20Go")
+    ).json()
+    assert go_only["total"] == 1
+    assert go_only["items"][0]["order_ref"] == "UBR-203"
+
+    # Pickup + Drop route filter
+    route_filtered = (
+        await client.get(
+            "/api/bills?vertical=rides&pickup=Indiranagar&drop=MG%20Road"
+        )
+    ).json()
+    assert route_filtered["total"] == 2
+    assert {item["order_ref"] for item in route_filtered["items"]} == {"UBR-201", "UBR-202"}
+
+    # Surge filter
+    surge_only = (
+        await client.get("/api/bills?vertical=rides&has_surge=true")
+    ).json()
+    assert surge_only["total"] == 2
+    assert {item["order_ref"] for item in surge_only["items"]} == {"UBR-201", "UBR-204"}
+
+    no_surge = (
+        await client.get("/api/bills?vertical=rides&has_surge=false")
+    ).json()
+    assert no_surge["total"] == 2
+    assert {item["order_ref"] for item in no_surge["items"]} == {"UBR-202", "UBR-203"}
+
+    # Search across pickup, drop, and driver metadata
+    by_drop = (
+        await client.get("/api/bills?vertical=rides&search=Kempegowda")
+    ).json()
+    assert by_drop["total"] == 1
+    assert by_drop["items"][0]["order_ref"] == "UBR-203"
+
+    by_driver = (
+        await client.get("/api/bills?vertical=rides&search=Mahesh")
+    ).json()
+    assert by_driver["total"] == 1
+    assert by_driver["items"][0]["order_ref"] == "UBR-204"

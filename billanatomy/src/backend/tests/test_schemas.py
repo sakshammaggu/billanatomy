@@ -87,10 +87,18 @@ def test_bill_update_and_filter_validation() -> None:
         vertical="quick-commerce",
         services=["Zomato", "zomato", "Blinkit"],
         detail_levels=[DetailLevel.TOTALS_ONLY, DetailLevel.TOTALS_ONLY, DetailLevel.PARSED_NEEDS_CHECK],
+        vehicle_type="  Uber Premier  ",
+        pickup="  Indiranagar ",
+        drop=" MG Road  ",
+        has_surge=True,
     )
     assert qc_filter.vertical == "quick_commerce"
     assert qc_filter.services == ["zomato", "blinkit"]
     assert qc_filter.detail_levels == [DetailLevel.TOTALS_ONLY, DetailLevel.PARSED_NEEDS_CHECK]
+    assert qc_filter.vehicle_type == "Uber Premier"
+    assert qc_filter.pickup == "Indiranagar"
+    assert qc_filter.drop == "MG Road"
+    assert qc_filter.has_surge is True
 
     with pytest.raises(ValidationError, match="charges cannot be null"):
         BillUpdate(charges=None)
