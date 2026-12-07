@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- **PR 9 — Overview Dashboard**
+  - **Backend Multi-Detail-Level Filtering (`billanatomy/src/backend`)**:
+    - Extended `BillFilters` (`app/schemas/bill.py`), `build_bill_query` (`app/services/bill_service.py`), and `_build_common_filters_dep` (`app/api/bills.py`) to accept comma-separated or repeated `detail_level` values (e.g. `GET /api/bills?detail_level=totals_only,parsed_needs_check`) so clicking the Overview Detail Coverage pill filters orders needing attention accurately.
+    - Added schema & API integration test coverage in `tests/test_schemas.py` and `tests/test_bill_api.py` (`105 passed`).
+  - **Overview Spending Intelligence Dashboard (`billanatomy/src/frontend`)**:
+    - Added typed aggregation/timeline/fee stats DTOs (`src/types/index.ts`), API clients (`fetchFeeStats`, `fetchTimelineStats` in `src/lib/api.ts`), SWR hooks (`useFeeStats`, `useTimelineStats` with conditional skipping in `src/hooks/useBills.ts`), `isRouteReady` helper (`src/lib/constants.ts`), and local-timezone-aware month boundary/delta utilities (`src/lib/utils.ts`).
+    - Built reusable Overview components in `src/components/dashboard/`:
+      - `MonthPicker.tsx`: `All time` + month/year selector with prev/next stepping, dynamic active month summaries from `/api/bills/stats/timeline`, and URL query sync (`?month=YYYY-MM`).
+      - `DetailCoverageBadge.tsx`: interactive coverage percentage pill (`Full`, `Totals only`, `Needs check` breakdown tooltip) that toggles the `"Needs attention"` order filter.
+      - `SpendByVerticalBar.tsx`: horizontal stacked bar chart colored by vertical tokens (`Food`, `Quick Commerce`, `Rides`, `Events`, etc.) with hover tooltips, legend shares, and click-to-filter vertical interaction.
+      - `InsightsPanel.tsx`: deterministic top-3 spending/fee insights (`deriveOverviewInsights`) derived from live `/api/bills/stats/overview` and `/api/bills/stats/fees` data with click-through order filtering.
+      - `SpendTimelineCard.tsx`: Recharts stacked bar chart showing monthly spend vs hidden fees in `All time` mode (clicking a bar drills into that month) and daily spend breakdown when a month is selected.
+      - `LiveSystemPulse.tsx`: compact live system & capture pulse strip powered by `GET /api/status`, `GET /api/auth/status`, and `GET /api/health`, linking to `/status` and `/settings`.
+    - Rebuilt `/` (`src/app/page.tsx`) with the Overview toolbar, 4-card spending KPI row (`Total spend`, `Fees & extras`, `Orders`, `Avg per order` with month-over-month trends and click actions), contextual Gmail onboarding/sync card, `SpendByVerticalBar`, `InsightsPanel`, `SpendTimelineCard`, paginated `Recent orders` (`BillCard` list + vertical/service subsection filters + `Needs attention` + sort toggle + PDF upload + `OrderDetailDrawer`), and `LiveSystemPulse`.
+
 - **PR 8 — Frontend Foundation & Blinkit Email-Link PDF Invoice Scraper**
   - **Blinkit Email-Link Invoice PDF Scraper & Sync Pipeline**:
     - Added `extract_blinkit_invoice_links` (`app/parsers/blinkit.py`) to locate and rank invoice/PDF download links in Blinkit emails while filtering out unsubscribe, social, privacy, and noise links.

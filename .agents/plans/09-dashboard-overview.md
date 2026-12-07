@@ -30,8 +30,8 @@ Landing page: total spend, fees, orders, spend by vertical, recent orders, insig
 ---
 
 ## Acceptance Criteria
-- [ ] Overview renders with all sections
-- [ ] KPIs show correct aggregated data
-- [ ] Spend by vertical chart works
-- [ ] Recent orders with detail level badges
-- [ ] Month picker filters data
+- [x] Overview renders with all sections
+- [x] KPIs show correct aggregated data
+- [x] Spend by vertical chart works
+- [x] Recent orders with detail level badges
+- [x] Month picker filters data
