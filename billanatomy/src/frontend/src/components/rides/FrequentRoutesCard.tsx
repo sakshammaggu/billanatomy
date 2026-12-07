@@ -5,8 +5,10 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   Flame,
   MapPin,
+  Navigation,
   Route,
   X,
 } from "lucide-react";
@@ -21,7 +23,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cn, formatINR } from "@/lib/utils";
+import { cn, formatINR, getGoogleMapsRouteUrl } from "@/lib/utils";
 import type { FrequentRouteStat } from "@/types";
 
 export interface SelectedRouteFilter {
@@ -122,89 +124,117 @@ export function FrequentRoutesCard({
                 topCount > 0
                   ? Math.max(8, Math.round((route.ride_count / topCount) * 100))
                   : 0;
+              const routeMapUrl = getGoogleMapsRouteUrl({
+                pickup: route.pickup,
+                drop: route.drop,
+                pickupLat: route.pickup_lat,
+                pickupLng: route.pickup_lng,
+                dropLat: route.drop_lat,
+                dropLng: route.drop_lng,
+              });
 
               return (
-                <button
+                <div
                   key={`${route.pickup}::${route.drop}`}
-                  type="button"
-                  onClick={() =>
-                    onSelectRoute?.(
-                      isSelected
-                        ? null
-                        : { pickup: route.pickup, drop: route.drop }
-                    )
-                  }
-                  aria-pressed={isSelected}
                   className={cn(
-                    "group w-full rounded-lg border px-3 py-2.5 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "group flex items-stretch gap-2 rounded-lg border px-3 py-2.5 transition-all",
                     isSelected
                       ? "border-primary/60 bg-accent/35 ring-1 ring-primary/30"
                       : "border-border/60 bg-background hover:border-foreground/20 hover:bg-muted/40"
                   )}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-semibold text-muted-foreground ring-1 ring-border">
-                        {idx + 1}
-                      </span>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div
-                          title={route.route_label}
-                          className="flex flex-wrap items-center gap-1 text-sm font-medium text-foreground"
-                        >
-                          <span className="max-w-full truncate">
-                            {route.pickup}
-                          </span>
-                          <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          <span className="max-w-full truncate">
-                            {route.drop}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
-                          <span>
-                            {route.ride_count}{" "}
-                            {route.ride_count === 1 ? "ride" : "rides"}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatINR(route.avg_fare)} avg</span>
-                          {route.avg_distance_km !== null &&
-                            route.avg_distance_km !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSelectRoute?.(
+                        isSelected
+                          ? null
+                          : { pickup: route.pickup, drop: route.drop }
+                      )
+                    }
+                    aria-pressed={isSelected}
+                    className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-semibold text-muted-foreground ring-1 ring-border">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div
+                            title={route.route_label}
+                            className="flex flex-wrap items-center gap-1 text-sm font-medium text-foreground"
+                          >
+                            <span className="max-w-full truncate">
+                              {route.pickup}
+                            </span>
+                            <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                            <span className="max-w-full truncate">
+                              {route.drop}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                            <span>
+                              {route.ride_count}{" "}
+                              {route.ride_count === 1 ? "ride" : "rides"}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatINR(route.avg_fare)} avg</span>
+                            {route.avg_distance_km !== null &&
+                              route.avg_distance_km !== undefined && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {route.avg_distance_km.toFixed(1)} km avg
+                                  </span>
+                                </>
+                              )}
+                            {route.surge_total > 0 && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span>
-                                  {route.avg_distance_km.toFixed(1)} km avg
+                                <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400">
+                                  <Flame className="h-3 w-3" />
+                                  <span>
+                                    {formatINR(route.surge_total)} surge
+                                  </span>
                                 </span>
                               </>
                             )}
-                          {route.surge_total > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400">
-                                <Flame className="h-3 w-3" />
-                                <span>{formatINR(route.surge_total)} surge</span>
-                              </span>
-                            </>
-                          )}
+                          </div>
                         </div>
                       </div>
+
+                      <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
+                        {formatINR(route.total_spend)}
+                      </span>
                     </div>
 
-                    <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                      {formatINR(route.total_spend)}
-                    </span>
-                  </div>
+                    <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${barPct}%`,
+                          backgroundColor: accentColor,
+                          opacity: isSelected ? 1 : 0.75,
+                        }}
+                      />
+                    </div>
+                  </button>
 
-                  <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{
-                        width: `${barPct}%`,
-                        backgroundColor: accentColor,
-                        opacity: isSelected ? 1 : 0.75,
-                      }}
-                    />
-                  </div>
-                </button>
+                  {routeMapUrl && (
+                    <a
+                      href={routeMapUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open route in Google Maps"
+                      aria-label={`Open ${route.route_label} in Google Maps`}
+                      className="inline-flex shrink-0 items-center gap-1 self-start rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-muted"
+                    >
+                      <Navigation className="h-3 w-3" />
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  )}
+                </div>
               );
             })}
 

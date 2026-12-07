@@ -379,6 +379,7 @@ export interface BillSummary {
   items_count: number;
   detail_level: DetailLevel;
   source_type: SourceType | string;
+  metadata?: Record<string, unknown>;
   user_rating?: number | null;
   user_tags: string[];
   is_reviewed: boolean;
@@ -654,6 +655,10 @@ export interface FrequentRouteStat {
   avg_fare: number;
   avg_distance_km?: number | null;
   surge_total: number;
+  pickup_lat?: number | null;
+  pickup_lng?: number | null;
+  drop_lat?: number | null;
+  drop_lng?: number | null;
 }
 
 export interface VehicleTypeStat {

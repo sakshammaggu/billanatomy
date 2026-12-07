@@ -39,6 +39,7 @@ import {
   SpendTimelineCard,
 } from "@/components/dashboard";
 import { AppShell, ServiceSubsectionBar } from "@/components/layout";
+import { FeaturedRideCard } from "@/components/rides/FeaturedRideCard";
 import {
   FrequentRoutesCard,
   type SelectedRouteFilter,
@@ -69,6 +70,7 @@ import { getApiErrorMessage, uploadBillPdf } from "@/lib/api";
 import { VERTICAL_META, getServiceMeta } from "@/lib/constants";
 import {
   computeMoMTrend,
+  formatDurationMinutes,
   formatINR,
   formatMonthLabel,
   formatRelativeTime,
@@ -193,6 +195,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(10);
 
+  const [previewedBillId, setPreviewedBillId] = useState<string | null>(null);
   const [drawerBillId, setDrawerBillId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -356,6 +359,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
 
   const handleSelectMonth = (nextMonth: string) => {
     setSelectedMonth(nextMonth);
+    setPreviewedBillId(null);
     setPage(1);
     syncBrowserUrl({
       month: nextMonth,
@@ -368,6 +372,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
 
   const handleSelectVehicle = (vehicleType: string | null) => {
     setSelectedVehicle(vehicleType);
+    setPreviewedBillId(null);
     setPage(1);
     syncBrowserUrl({
       month: selectedMonth,
@@ -383,6 +388,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
 
   const handleSelectRoute = (route: SelectedRouteFilter | null) => {
     setSelectedRoute(route);
+    setPreviewedBillId(null);
     setPage(1);
     syncBrowserUrl({
       month: selectedMonth,
@@ -400,6 +406,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
     const nextState =
       typeof forceState === "boolean" ? forceState : !surgeOnly;
     setSurgeOnly(nextState);
+    setPreviewedBillId(null);
     setPage(1);
     syncBrowserUrl({
       month: selectedMonth,
@@ -417,6 +424,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
     const nextState =
       typeof forceState === "boolean" ? forceState : !needsAttentionOnly;
     setNeedsAttentionOnly(nextState);
+    setPreviewedBillId(null);
     setPage(1);
     syncBrowserUrl({
       month: selectedMonth,
@@ -438,6 +446,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
     setDebouncedSearch("");
     setNeedsAttentionOnly(false);
     setSortBy("order_date");
+    setPreviewedBillId(null);
     setPage(1);
     syncBrowserUrl({
       month: selectedMonth,
@@ -468,6 +477,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
         mutateGlobal(SYSTEM_STATUS_SWR_KEY),
       ]);
       if (result.bill?.id) {
+        setPreviewedBillId(result.bill.id);
         setDrawerBillId(result.bill.id);
         setDrawerOpen(true);
       }
@@ -483,6 +493,9 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
   const prevRidesInsights = prevRidesStats?.rides_insights;
   const frequentRoutes = ridesInsights?.frequent_routes ?? [];
   const vehicleCount = ridesInsights?.vehicle_breakdown.length ?? 0;
+  const totalRideDuration = formatDurationMinutes(
+    ridesInsights?.total_duration_minutes
+  );
 
   const spendTrend = computeMoMTrend(
     ridesStats?.total_spend,
@@ -555,9 +568,9 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                     ridesStats.bill_count === 1 ? "ride" : "rides"
                   } captured${
                     ridesInsights && ridesInsights.total_distance_km > 0
-                      ? ` · ${ridesInsights.total_distance_km.toFixed(1)} km tracked`
+                      ? ` · ${ridesInsights.total_distance_km.toFixed(1)} km`
                       : ""
-                  }${
+                  }${totalRideDuration ? ` · ${totalRideDuration} in rides` : ""}${
                     frequentRoutes.length > 0
                       ? ` across ${frequentRoutes.length} ${
                           frequentRoutes.length === 1 ? "route" : "routes"
@@ -568,7 +581,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                       ? ` · Gmail synced ${formatRelativeTime(authStatus.last_synced)}`
                       : ""
                   }`
-                : "Track cost per km, hourly fare efficiency, surge fees, and frequent corridors"}
+                : "Track cost per km, pickup/drop routes, license plates, surge fees, and driver ratings"}
             </p>
           </div>
 
@@ -644,7 +657,9 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
             trendDirection={spendTrend.direction}
             subtitle={
               ridesStats
-                ? `Avg ${formatINR(ridesStats.avg_order_value)} per ride`
+                ? `Avg ${formatINR(ridesStats.avg_order_value)} · ${formatINR(
+                    ridesStats.total_hidden_fees
+                  )} fees`
                 : "Total ride spend"
             }
             icon={<IndianRupee className="h-4 w-4" />}
@@ -660,7 +675,9 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
             subtitle={
               ridesStats
                 ? ridesInsights && ridesInsights.total_distance_km > 0
-                  ? `${ridesStats.detail_coverage.full_count} full · ${ridesInsights.total_distance_km.toFixed(1)} km`
+                  ? `${ridesInsights.total_distance_km.toFixed(1)} km${
+                      totalRideDuration ? ` · ${totalRideDuration}` : ""
+                    }`
                   : `${ridesStats.detail_coverage.full_count} full · ${vehicleCount} ${
                       vehicleCount === 1 ? "type" : "types"
                     }`
@@ -763,7 +780,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
           />
         ) : (
           <>
-            {/* Band 2: Cost per km by hour | Frequent routes */}
+            {/* Band 2: Cost per km by hour | Featured Trip Spotlight */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <RidesCostByHourCard
                 hourlyStats={ridesInsights?.cost_per_km_by_hour}
@@ -771,6 +788,20 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                 isLoading={isStatsLoading}
               />
 
+              <FeaturedRideCard
+                bills={billsData?.items}
+                selectedBillId={previewedBillId}
+                onSelectBillId={setPreviewedBillId}
+                onOpenDrawer={(id) => {
+                  setDrawerBillId(id);
+                  setDrawerOpen(true);
+                }}
+                isLoadingList={isBillsLoading}
+              />
+            </div>
+
+            {/* Band 3: Frequent routes | Where your money went & Ride types */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <FrequentRoutesCard
                 routes={frequentRoutes}
                 selectedRoute={selectedRoute}
@@ -778,10 +809,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                 accentColor={chartBaseColor}
                 isLoading={isStatsLoading}
               />
-            </div>
 
-            {/* Band 3: Cost split & Vehicle types | Rides spend trend */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <RidesBreakdownCard
                 costSplit={ridesStats?.cost_split}
                 ridesInsights={ridesInsights}
@@ -794,28 +822,29 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                 baseColor={chartBaseColor}
                 isLoading={isStatsLoading}
               />
-
-              <SpendTimelineCard
-                points={timelinePoints}
-                granularity={monthBounds ? "day" : "month"}
-                isLoading={isTimelineLoading}
-                onSelectMonth={monthBounds ? undefined : handleSelectMonth}
-                title={
-                  monthBounds
-                    ? `Daily ${scopeLabel.toLowerCase()} spend`
-                    : `${scopeLabel} spend trend`
-                }
-                description={
-                  monthBounds
-                    ? "Daily ride spend vs surge & extra fees for the selected month"
-                    : "Monthly ride spend vs extra fees — click a bar to drill into that month"
-                }
-                primaryColor={chartBaseColor}
-                feesColor={timelineFeesColor}
-                primaryLabel="Fare & taxes"
-                emptyMessage="No ride timeline data recorded for this timeframe yet."
-              />
             </div>
+
+            {/* Band 4: Rides spend trend */}
+            <SpendTimelineCard
+              points={timelinePoints}
+              granularity={monthBounds ? "day" : "month"}
+              isLoading={isTimelineLoading}
+              onSelectMonth={monthBounds ? undefined : handleSelectMonth}
+              title={
+                monthBounds
+                  ? `Daily ${scopeLabel.toLowerCase()} spend`
+                  : `${scopeLabel} spend trend`
+              }
+              description={
+                monthBounds
+                  ? "Daily ride spend vs surge & extra fees for the selected month"
+                  : "Monthly ride spend vs extra fees — click a bar to drill into that month"
+              }
+              primaryColor={chartBaseColor}
+              feesColor={timelineFeesColor}
+              primaryLabel="Fare & taxes"
+              emptyMessage="No ride timeline data recorded for this timeframe yet."
+            />
 
             {/* Band 4: Paginated Ride History */}
             <Card id="rides-history">
@@ -848,7 +877,7 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                         setSearchInput(e.target.value);
                         setPage(1);
                       }}
-                      placeholder="Search route, vehicle, driver…"
+                      placeholder="Search route, plate, driver, vehicle…"
                       aria-label="Search ride history"
                       className="h-8 pl-8 pr-7 text-xs"
                     />
@@ -1024,8 +1053,12 @@ export function RidesDashboardView({ activeService }: RidesDashboardViewProps) {
                       <BillCard
                         key={bill.id}
                         bill={bill}
-                        selected={drawerOpen && drawerBillId === bill.id}
+                        selected={
+                          (drawerOpen && drawerBillId === bill.id) ||
+                          previewedBillId === bill.id
+                        }
                         onSelect={(item) => {
+                          setPreviewedBillId(item.id);
                           setDrawerBillId(item.id);
                           setDrawerOpen(true);
                         }}

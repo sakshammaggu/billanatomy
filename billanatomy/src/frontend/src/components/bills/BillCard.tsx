@@ -1,12 +1,14 @@
 "use client";
 
 import {
+  ArrowRight,
   Car,
   ChevronRight,
   FileText,
   Mail,
   PenLine,
   Receipt,
+  Star,
   Ticket,
   Utensils,
   Zap,
@@ -16,7 +18,13 @@ import { DetailLevelBadge } from "@/components/bills/DetailLevelBadge";
 import { StarRating } from "@/components/bills/StarRating";
 import { Badge } from "@/components/ui/badge";
 import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
-import { cn, formatBillDisplayDate, formatINR } from "@/lib/utils";
+import {
+  cn,
+  extractRideMetadata,
+  formatBillDisplayDate,
+  formatDurationMinutes,
+  formatINR,
+} from "@/lib/utils";
 import type { Bill, BillSummary, Vertical } from "@/types";
 
 type BillCardData = BillSummary | Bill;
@@ -99,6 +107,15 @@ export function BillCard({
   const serviceColor = serviceMeta?.color ?? verticalMeta?.color ?? "#A3A3A3";
   const itemsCount = getItemsCount(bill);
   const hiddenFees = getHiddenFeesTotal(bill);
+  const rideMeta =
+    bill.vertical === "rides" ? extractRideMetadata(bill.metadata) : null;
+  const rideDuration = rideMeta
+    ? formatDurationMinutes(rideMeta.durationMinutes)
+    : "";
+  const rideTimeSpan =
+    rideMeta?.pickupTime && rideMeta?.dropTime
+      ? `${rideMeta.pickupTime} – ${rideMeta.dropTime}`
+      : rideMeta?.pickupTime || null;
 
   const content = (
     <div className="flex min-w-0 items-center justify-between gap-3">
@@ -142,7 +159,49 @@ export function BillCard({
                 variant: "short",
               })}
             </span>
-            {itemsCount > 0 && (
+            {rideMeta?.distanceKm && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  {rideMeta.distanceKm.toFixed(1)} km
+                </span>
+              </>
+            )}
+            {rideDuration && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{rideDuration}</span>
+              </>
+            )}
+            {rideTimeSpan && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{rideTimeSpan}</span>
+              </>
+            )}
+            {rideMeta?.licensePlate && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-[11px] font-medium text-foreground/80">
+                  {rideMeta.licensePlate}
+                </span>
+              </>
+            )}
+            {rideMeta?.driverName && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <span>{rideMeta.driverName}</span>
+                  {rideMeta.driverRating !== null && (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] text-amber-700 dark:text-amber-400">
+                      <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-500" />
+                      {rideMeta.driverRating.toFixed(2)}
+                    </span>
+                  )}
+                </span>
+              </>
+            )}
+            {itemsCount > 0 && !rideMeta && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -175,6 +234,14 @@ export function BillCard({
               </Badge>
             ))}
           </div>
+
+          {rideMeta && (rideMeta.pickup || rideMeta.drop) && (
+            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="max-w-[45%] truncate">{rideMeta.pickup ?? "Pickup"}</span>
+              <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground/70" />
+              <span className="max-w-[45%] truncate">{rideMeta.drop ?? "Drop"}</span>
+            </div>
+          )}
         </div>
       </div>
 

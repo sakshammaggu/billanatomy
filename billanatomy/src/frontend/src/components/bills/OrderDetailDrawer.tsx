@@ -16,6 +16,7 @@ import {
 import { useSWRConfig } from "swr";
 
 import { DetailLevelBadge } from "@/components/bills/DetailLevelBadge";
+import { RideRouteTimeline } from "@/components/bills/RideRouteTimeline";
 import { StarRating } from "@/components/bills/StarRating";
 import { PageSkeleton } from "@/components/dashboard/LoadingSkeleton";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +41,7 @@ import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
 import {
   computeTotalCharges,
   computeUpfrontDiscount,
+  extractRideMetadata,
   formatBillDisplayDate,
   formatINR,
 } from "@/lib/utils";
@@ -84,9 +86,13 @@ const METADATA_DISPLAY_LABELS: Record<string, string> = {
   delivery_address: "Delivered to",
   pickup: "Pickup",
   drop: "Drop",
+  pickup_time: "Pickup time",
+  drop_time: "Drop time",
   distance_km: "Distance (km)",
   duration_minutes: "Duration (min)",
+  license_plate: "License plate",
   driver_name: "Driver",
+  driver_rating: "Driver rating",
   vehicle_type: "Ride type",
   venue: "Venue",
   event_name: "Event",
@@ -99,6 +105,19 @@ const METADATA_DISPLAY_LABELS: Record<string, string> = {
   restaurant_address: "Outlet address",
   invoice_source: "Invoice capture",
 };
+
+const RIDE_TIMELINE_META_KEYS = new Set<string>([
+  "pickup",
+  "drop",
+  "pickup_time",
+  "drop_time",
+  "distance_km",
+  "duration_minutes",
+  "license_plate",
+  "driver_name",
+  "driver_rating",
+  "vehicle_type",
+]);
 
 function OrderReviewForm({
   bill,
@@ -261,9 +280,23 @@ export function OrderDetailDrawer({
       data.discounts.other_discount > 0 ||
       data.discounts.total_discount > 0;
 
+    const rideMeta = extractRideMetadata(data.metadata);
+    const hasRideTimeline =
+      data.vertical === "rides" &&
+      Boolean(
+        rideMeta.pickup ||
+          rideMeta.drop ||
+          rideMeta.licensePlate ||
+          rideMeta.driverName ||
+          rideMeta.distanceKm ||
+          rideMeta.durationMinutes ||
+          rideMeta.vehicleType
+      );
+
     const metaEntries = Object.entries(data.metadata ?? {}).filter(
       ([key, value]) =>
         key in METADATA_DISPLAY_LABELS &&
+        !(hasRideTimeline && RIDE_TIMELINE_META_KEYS.has(key)) &&
         value !== null &&
         value !== undefined &&
         String(value).trim().length > 0
@@ -346,6 +379,29 @@ export function OrderDetailDrawer({
           </div>
         </div>
 
+        {/* 0. Ride Trip & Route Details (for Rides) */}
+        {hasRideTimeline && (
+          <>
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  Trip &amp; Route Details
+                </h4>
+                {rideMeta.distanceKm && data.total_paid > 0 && (
+                  <span className="text-xs font-medium tabular-nums text-muted-foreground">
+                    {formatINR(data.total_paid / rideMeta.distanceKm, {
+                      showDecimals: true,
+                    })}
+                    /km
+                  </span>
+                )}
+              </div>
+              <RideRouteTimeline ride={rideMeta} />
+            </section>
+            <Separator />
+          </>
+        )}
+
         {/* 1. Items */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
@@ -411,7 +467,11 @@ export function OrderDetailDrawer({
                   key={key}
                   className="flex items-center justify-between gap-2"
                 >
-                  <span className="text-muted-foreground">{label}</span>
+                  <span className="text-muted-foreground">
+                    {key === "other_charges" && data.vertical === "rides"
+                      ? "Insurance / Tolls / Other"
+                      : label}
+                  </span>
                   <span className="font-medium tabular-nums text-foreground">
                     {formatINR(data.charges[key], { showDecimals: true })}
                   </span>
