@@ -211,7 +211,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { label: "Overview", href: "/", icon: "overview", section: "primary", readyInScaffold: true },
-  { label: "Food", href: "/food", icon: "food", section: "primary", vertical: "food" },
+  { label: "Food", href: "/food", icon: "food", section: "primary", vertical: "food", readyInScaffold: true },
   { label: "Rides", href: "/rides", icon: "rides", section: "primary", vertical: "rides" },
   {
     label: "Quick Commerce",

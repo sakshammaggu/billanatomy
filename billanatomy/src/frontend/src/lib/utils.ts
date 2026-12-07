@@ -1,5 +1,7 @@
 import { format, formatDistanceToNow, isValid, parseISO } from "date-fns";
 
+import type { Bill, BillCharges } from "@/types";
+
 export { cn } from "cn";
 
 const inrWholeFormatter = new Intl.NumberFormat("en-IN", {
@@ -149,4 +151,66 @@ export function getMonthDateBounds(monthKey: string): {
     label: format(start, "MMMM yyyy"),
     shortLabel: format(start, "MMM yyyy"),
   };
+}
+
+export function computeMoMTrend(
+  current: number | undefined,
+  previous: number | undefined,
+  prevShortLabel: string | null
+): {
+  trend?: string;
+  direction: "up" | "down" | "neutral";
+} {
+  if (
+    current === undefined ||
+    previous === undefined ||
+    previous <= 0 ||
+    !prevShortLabel
+  ) {
+    return { direction: "neutral" };
+  }
+  const pct = Math.round(((current - previous) / previous) * 100);
+  if (pct === 0) {
+    return { trend: `0% vs ${prevShortLabel}`, direction: "neutral" };
+  }
+  const sign = pct > 0 ? "+" : "";
+  return {
+    trend: `${sign}${pct}% vs ${prevShortLabel}`,
+    direction: pct > 0 ? "up" : "down",
+  };
+}
+
+export function scrollToSection(id: string): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  const el = document.getElementById(id);
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+export function computeUpfrontDiscount(bill: Pick<Bill, "discounts">): number {
+  const itemized =
+    bill.discounts.coupon_discount + bill.discounts.other_discount;
+  if (itemized > 0) {
+    return itemized;
+  }
+  return Math.max(0, bill.discounts.total_discount - bill.discounts.cashback);
+}
+
+export function computeTotalCharges(charges: BillCharges): number {
+  return (
+    charges.delivery_fee +
+    charges.platform_fee +
+    charges.handling_fee +
+    charges.small_cart_fee +
+    charges.packaging_fee +
+    charges.surge_fee +
+    charges.convenience_fee +
+    charges.shipping_fee +
+    charges.taxes +
+    charges.tip +
+    charges.other_charges
+  );
 }

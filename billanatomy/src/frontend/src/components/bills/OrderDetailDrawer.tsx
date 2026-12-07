@@ -37,7 +37,12 @@ import {
 } from "@/hooks";
 import { getApiErrorMessage, getBillPdfUrl, updateBill } from "@/lib/api";
 import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
-import { formatBillDisplayDate, formatINR } from "@/lib/utils";
+import {
+  computeTotalCharges,
+  computeUpfrontDiscount,
+  formatBillDisplayDate,
+  formatINR,
+} from "@/lib/utils";
 import type { Bill, BillCharges, Vertical } from "@/types";
 
 function formatPdfSize(bytes: number): string {
@@ -94,30 +99,6 @@ const METADATA_DISPLAY_LABELS: Record<string, string> = {
   restaurant_address: "Outlet address",
   invoice_source: "Invoice capture",
 };
-
-function computeUpfrontDiscount(bill: Bill): number {
-  const itemized = bill.discounts.coupon_discount + bill.discounts.other_discount;
-  if (itemized > 0) {
-    return itemized;
-  }
-  return Math.max(0, bill.discounts.total_discount - bill.discounts.cashback);
-}
-
-function computeTotalCharges(charges: BillCharges): number {
-  return (
-    charges.delivery_fee +
-    charges.platform_fee +
-    charges.handling_fee +
-    charges.small_cart_fee +
-    charges.packaging_fee +
-    charges.surge_fee +
-    charges.convenience_fee +
-    charges.shipping_fee +
-    charges.taxes +
-    charges.tip +
-    charges.other_charges
-  );
-}
 
 function OrderReviewForm({
   bill,

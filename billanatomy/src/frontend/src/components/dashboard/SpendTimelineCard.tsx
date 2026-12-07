@@ -98,6 +98,11 @@ interface SpendTimelineCardProps {
   granularity: "day" | "month";
   isLoading?: boolean;
   onSelectMonth?: (monthKey: string) => void;
+  title?: string;
+  description?: string;
+  primaryColor?: string;
+  primaryLabel?: string;
+  emptyMessage?: string;
   className?: string;
 }
 
@@ -106,6 +111,11 @@ export function SpendTimelineCard({
   granularity,
   isLoading = false,
   onSelectMonth,
+  title,
+  description,
+  primaryColor = "#2563EB",
+  primaryLabel = "Order spend",
+  emptyMessage,
   className,
 }: SpendTimelineCardProps) {
   const chartData: TimelineChartDatum[] = points.map((pt) => ({
@@ -120,6 +130,13 @@ export function SpendTimelineCard({
   }));
 
   const isMonthlyClickable = granularity === "month" && Boolean(onSelectMonth);
+  const resolvedTitle =
+    title ?? (granularity === "month" ? "Monthly spend trend" : "Daily spend");
+  const resolvedDescription =
+    description ??
+    (granularity === "month"
+      ? "Spend vs hidden fees across months — click a bar to inspect that month"
+      : "Daily spend and hidden fees across the selected month");
 
   return (
     <Card className={className}>
@@ -128,20 +145,17 @@ export function SpendTimelineCard({
           <div>
             <CardTitle className="flex items-center gap-2 text-base font-semibold">
               <TrendingUp className="h-4 w-4 text-muted-foreground" />
-              <span>
-                {granularity === "month" ? "Monthly spend trend" : "Daily spend"}
-              </span>
+              <span>{resolvedTitle}</span>
             </CardTitle>
-            <CardDescription>
-              {granularity === "month"
-                ? "Spend vs hidden fees across months — click a bar to inspect that month"
-                : "Daily spend and hidden fees across the selected month"}
-            </CardDescription>
+            <CardDescription>{resolvedDescription}</CardDescription>
           </div>
           <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-[#2563EB]" />
-              <span>Order spend</span>
+              <span
+                className="h-2.5 w-2.5 rounded-xs"
+                style={{ backgroundColor: primaryColor }}
+              />
+              <span>{primaryLabel}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-xs bg-[#B45309]" />
@@ -156,7 +170,8 @@ export function SpendTimelineCard({
           <Skeleton className="h-52 w-full rounded-lg" />
         ) : chartData.length === 0 ? (
           <div className="flex h-52 items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 px-4 text-center text-xs text-muted-foreground">
-            No timeline spending data available for this timeframe yet.
+            {emptyMessage ??
+              "No timeline spending data available for this timeframe yet."}
           </div>
         ) : (
           <div className="h-52 w-full">
@@ -195,7 +210,7 @@ export function SpendTimelineCard({
                 <Bar
                   dataKey="baseSpend"
                   stackId="spend"
-                  fill="#2563EB"
+                  fill={primaryColor}
                   maxBarSize={44}
                   radius={[0, 0, 4, 4]}
                   className={isMonthlyClickable ? "cursor-pointer" : undefined}

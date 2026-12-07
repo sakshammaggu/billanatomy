@@ -583,3 +583,163 @@ export interface TimelineStatsResponse {
   total_hidden_fees: number;
   total_bills: number;
 }
+
+export interface MerchantStatItem {
+  merchant: string;
+  raw_names: string[];
+  services: string[];
+  verticals: string[];
+  order_count: number;
+  total_spend: number;
+  total_hidden_fees: number;
+  total_discounts: number;
+  avg_order_value: number;
+  avg_rating?: number | null;
+  rated_count: number;
+  last_order_date: string;
+  first_order_date: string;
+}
+
+export interface MerchantStatsResponse {
+  merchants: MerchantStatItem[];
+  total_merchants: number;
+  total_spend: number;
+  total_orders: number;
+}
+
+export interface CostSplitItem {
+  component: string;
+  label: string;
+  amount: number;
+  share_pct: number;
+}
+
+export interface TopItemStat {
+  name: string;
+  total_quantity: number;
+  order_count: number;
+  total_spend: number;
+  avg_unit_price: number;
+}
+
+export interface FoodVerticalMetrics {
+  top_restaurants: MerchantStatItem[];
+  top_dishes: TopItemStat[];
+  coupon_usage_count: number;
+  coupon_usage_pct: number;
+  avg_delivery_fee: number;
+  avg_fee_per_order: number;
+}
+
+export interface HourlyRideStat {
+  hour: number;
+  ride_count: number;
+  total_spend: number;
+  total_distance_km: number;
+  avg_cost_per_km?: number | null;
+  avg_fare: number;
+  surge_total: number;
+}
+
+export interface FrequentRouteStat {
+  pickup: string;
+  drop: string;
+  route_label: string;
+  ride_count: number;
+  total_spend: number;
+  avg_fare: number;
+  avg_distance_km?: number | null;
+  surge_total: number;
+}
+
+export interface VehicleTypeStat {
+  vehicle_type: string;
+  ride_count: number;
+  total_spend: number;
+  avg_fare: number;
+  total_distance_km: number;
+}
+
+export interface RidesVerticalMetrics {
+  total_distance_km: number;
+  rides_with_distance_count: number;
+  total_duration_minutes: number;
+  avg_cost_per_km?: number | null;
+  avg_distance_km?: number | null;
+  total_surge_fee: number;
+  surge_rides_count: number;
+  surge_rides_pct: number;
+  cost_per_km_by_hour: HourlyRideStat[];
+  frequent_routes: FrequentRouteStat[];
+  vehicle_breakdown: VehicleTypeStat[];
+}
+
+export interface BasketHistogramBucket {
+  label: string;
+  min_amount: number;
+  max_amount?: number | null;
+  order_count: number;
+  total_spend: number;
+}
+
+export interface QuickCommerceVerticalMetrics {
+  orders_per_week: number;
+  avg_basket_size: number;
+  avg_items_per_order: number;
+  small_cart_orders_count: number;
+  small_cart_orders_pct: number;
+  total_small_cart_fees: number;
+  total_handling_fees: number;
+  most_bought_items: TopItemStat[];
+  basket_histogram: BasketHistogramBucket[];
+}
+
+export interface EventTypeStat {
+  event_type: string;
+  booking_count: number;
+  ticket_count: number;
+  total_spend: number;
+  convenience_fees: number;
+  share_pct: number;
+}
+
+export interface VenueStat {
+  venue: string;
+  booking_count: number;
+  total_spend: number;
+  convenience_fees: number;
+}
+
+export interface EventsVerticalMetrics {
+  total_bookings: number;
+  total_tickets: number;
+  total_convenience_fees: number;
+  avg_convenience_fee: number;
+  convenience_fee_pct_of_spend: number;
+  spend_by_type: EventTypeStat[];
+  top_venues: VenueStat[];
+}
+
+export interface VerticalStatsResponse {
+  vertical: string;
+  vertical_label: string;
+  service_scope?: string | null;
+  total_spend: number;
+  total_hidden_fees: number;
+  total_taxes: number;
+  total_tips: number;
+  total_discounts: number;
+  net_fee_impact: number;
+  bill_count: number;
+  avg_order_value: number;
+  fees_pct_of_spend: number;
+  detail_coverage: DetailCoverageSummary;
+  by_service: ServiceSpendBucket[];
+  cost_split: CostSplitItem[];
+  top_merchants: MerchantStatItem[];
+  top_items: TopItemStat[];
+  food_insights?: FoodVerticalMetrics | null;
+  rides_insights?: RidesVerticalMetrics | null;
+  quick_commerce_insights?: QuickCommerceVerticalMetrics | null;
+  events_insights?: EventsVerticalMetrics | null;
+}
