@@ -292,6 +292,10 @@ class FrequentRouteStat(BaseModel):
     avg_fare: float = Field(default=0.0, ge=0.0)
     avg_distance_km: float | None = Field(default=None, ge=0.0)
     surge_total: float = Field(default=0.0, ge=0.0)
+    pickup_lat: float | None = None
+    pickup_lng: float | None = None
+    drop_lat: float | None = None
+    drop_lng: float | None = None
 
 
 class VehicleTypeStat(BaseModel):

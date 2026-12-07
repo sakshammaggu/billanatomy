@@ -145,6 +145,7 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
                     {"metadata.pickup": {"$regex": pattern, "$options": "i"}},
                     {"metadata.drop": {"$regex": pattern, "$options": "i"}},
                     {"metadata.vehicle_type": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.license_plate": {"$regex": pattern, "$options": "i"}},
                     {"metadata.driver_name": {"$regex": pattern, "$options": "i"}},
                 ]
             }

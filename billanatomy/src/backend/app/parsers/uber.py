@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from bs4 import BeautifulSoup
 
 from app.models.bill import Bill, BillCharges, BillDiscounts, BillItem
 from app.models.catalog import SERVICE_CATALOG
@@ -49,15 +53,24 @@ _VEHICLE_TYPES: tuple[str, ...] = (
     "Uber Reserve",
     "Uber Green",
     "Uber Black",
+    "Uber Auto Saver",
     "Uber Auto",
     "Auto Saver",
     "Non AC Saver",
+    "Auto Priority",
+    "Bike Saver",
+    "Moto Saver",
     "Uber Moto",
+    "Uber Bike",
     "Uber Courier",
     "Uber Pool",
+    "Uber Priority",
     "Uber XL",
     "Uber Pet",
     "Uber Go",
+    "Uber Sedan",
+    "Uber Mini",
+    "Uber Electric",
     "Uber Metro",
 )
 
@@ -65,6 +78,8 @@ _VEHICLE_ALIASES: dict[str, str] = {
     "auto": "Uber Auto",
     "uber auto": "Uber Auto",
     "auto saver": "Auto Saver",
+    "uber auto saver": "Auto Saver",
+    "auto priority": "Auto Priority",
     "non ac saver": "Non AC Saver",
     "non-ac saver": "Non AC Saver",
     "comfort": "Uber Comfort",
@@ -73,6 +88,10 @@ _VEHICLE_ALIASES: dict[str, str] = {
     "uber premier": "Uber Premier",
     "moto": "Uber Moto",
     "uber moto": "Uber Moto",
+    "bike": "Uber Moto",
+    "uber bike": "Uber Moto",
+    "bike saver": "Bike Saver",
+    "moto saver": "Moto Saver",
     "go": "Uber Go",
     "uber go": "Uber Go",
     "uber go ac": "Uber Go AC",
@@ -83,6 +102,14 @@ _VEHICLE_ALIASES: dict[str, str] = {
     "uber xl": "Uber XL",
     "pool": "Uber Pool",
     "uber pool": "Uber Pool",
+    "priority": "Uber Priority",
+    "uber priority": "Uber Priority",
+    "sedan": "Uber Sedan",
+    "uber sedan": "Uber Sedan",
+    "mini": "Uber Mini",
+    "uber mini": "Uber Mini",
+    "electric": "Uber Electric",
+    "uber electric": "Uber Electric",
     "intercity": "Uber Intercity",
     "uber intercity": "Uber Intercity",
     "rentals": "Uber Rentals",
@@ -120,9 +147,94 @@ _UBER_RECEIPT_BODY_RE = re.compile(
     re.IGNORECASE,
 )
 _DRIVER_RE = re.compile(
-    r"\b(?:[Yy]ou\s+rode\s+with|[Dd]river(?:\s+[Nn]ame)?\s*[:\-])\s*([A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+){0,2})\b"
+    r"\b(?:[Yy]ou\s+rode\s+with|[Dd]river(?:\s+[Nn]ame)?\s*[:\-])\s*([A-Za-z][A-Za-z.']*(?:[ \t]+[A-Za-z][A-Za-z.']*){0,2})\b"
 )
+_LICENSE_PLATE_INLINE_RE = re.compile(
+    r"^license\s*plate\s*[:\-]?\s*([A-Z0-9][A-Z0-9 \-]{3,16})$",
+    re.IGNORECASE,
+)
+_LICENSE_PLATE_VALUE_RE = re.compile(r"^[A-Z0-9][A-Z0-9 \-]{3,16}$", re.IGNORECASE)
+_RATING_VALUE_RE = re.compile(r"^([1-5](?:\.\d{1,2})?)$")
+_MARKER_COORD_RE = re.compile(r"lat:([-+]?\d+(?:\.\d+)?)\$lng:([-+]?\d+(?:\.\d+)?)", re.IGNORECASE)
 _INCLUSIVE_TAX_RE = re.compile(r"\b(?:incl\.?|inclusive|included|tax\s+breakup|gst\s+breakup)\b", re.IGNORECASE)
+
+
+def _normalize_clock_label(raw_time: str | None) -> str | None:
+    """Format extracted clock time cleanly (e.g. '3:52 pm' -> '3:52 PM')."""
+    if not raw_time:
+        return None
+    cleaned = clean_text(raw_time)
+    if not cleaned:
+        return None
+    return re.sub(r"\b(am|pm)\b", lambda m: m.group(1).upper(), cleaned, flags=re.IGNORECASE)
+
+
+def _parse_driver_rating(raw_value: str | None) -> float | None:
+    """Parse a 1.0–5.0 driver rating string safely."""
+    if not raw_value:
+        return None
+    match = _RATING_VALUE_RE.match(clean_text(raw_value))
+    if not match:
+        return None
+    rating = round(float(match.group(1)), 2)
+    return rating if 1.0 <= rating <= 5.0 else None
+
+
+def _extract_uber_map_details(soup: BeautifulSoup | None) -> dict[str, Any]:
+    """Extract pickup/drop coordinates and static route map URL from Uber receipt map images."""
+    if soup is None:
+        return {
+            "pickup_lat": None,
+            "pickup_lng": None,
+            "drop_lat": None,
+            "drop_lng": None,
+            "route_map_url": None,
+        }
+
+    for img in soup.find_all("img", src=True):
+        src = clean_text(str(img.get("src") or ""))
+        if "static-maps.uber.com" not in src.lower():
+            continue
+        parsed = urlsplit(src)
+        qs = parse_qs(parsed.query)
+        markers = [unquote(m) for m in qs.get("marker", [])]
+        pickup_coords: tuple[float, float] | None = None
+        drop_coords: tuple[float, float] | None = None
+        fallback_coords: list[tuple[float, float]] = []
+
+        for marker in markers:
+            coord_match = _MARKER_COORD_RE.search(marker)
+            if not coord_match:
+                continue
+            lat = round(float(coord_match.group(1)), 6)
+            lng = round(float(coord_match.group(2)), 6)
+            fallback_coords.append((lat, lng))
+            low_marker = marker.lower()
+            if "origin" in low_marker and pickup_coords is None:
+                pickup_coords = (lat, lng)
+            elif "destination" in low_marker and drop_coords is None:
+                drop_coords = (lat, lng)
+
+        if pickup_coords is None and len(fallback_coords) >= 1:
+            pickup_coords = fallback_coords[0]
+        if drop_coords is None and len(fallback_coords) >= 2:
+            drop_coords = fallback_coords[-1]
+
+        return {
+            "pickup_lat": pickup_coords[0] if pickup_coords else None,
+            "pickup_lng": pickup_coords[1] if pickup_coords else None,
+            "drop_lat": drop_coords[0] if drop_coords else None,
+            "drop_lng": drop_coords[1] if drop_coords else None,
+            "route_map_url": src if src.lower().startswith("https://static-maps.uber.com/") else None,
+        }
+
+    return {
+        "pickup_lat": None,
+        "pickup_lng": None,
+        "drop_lat": None,
+        "drop_lng": None,
+        "route_map_url": None,
+    }
 
 
 def _normalize_vehicle_label(raw_label: str) -> str:
@@ -167,27 +279,48 @@ def _extract_route_details(
     lines: list[str],
     body_text: str,
 ) -> dict[str, str | float | None]:
-    """Extract pickup/drop stops, distance_km, duration_minutes, and driver name."""
+    """Extract pickup/drop stops, times, distance_km, duration_minutes, license_plate, driver, and rating."""
     pickup: str | None = None
     drop: str | None = None
+    pickup_time: str | None = None
+    drop_time: str | None = None
+    license_plate: str | None = None
+    driver_name: str | None = None
+    driver_rating: float | None = None
 
     for label, value in pairs:
         low = label.lower()
-        if any(k in low for k in ("pickup", "pick-up", "pick up", "origin")) or low == "from":
+        if any(k in low for k in ("pickup time", "pick-up time", "start time")):
+            if pickup_time is None:
+                pickup_time = _normalize_clock_label(value)
+        elif any(k in low for k in ("drop time", "drop-off time", "dropoff time", "end time")):
+            if drop_time is None:
+                drop_time = _normalize_clock_label(value)
+        elif any(k in low for k in ("pickup", "pick-up", "pick up", "origin")) or low == "from":
             if pickup is None:
                 pickup = clean_text(value)[:240]
         elif any(k in low for k in ("drop-off", "dropoff", "drop off", "destination")) or low in {"drop", "to"}:
             if drop is None and not low.startswith("to pay"):
                 drop = clean_text(value)[:240]
+        elif "license plate" in low or "vehicle number" in low or "vehicle no" in low:
+            if license_plate is None and _LICENSE_PLATE_VALUE_RE.match(clean_text(value)):
+                license_plate = clean_text(value).upper()
+        elif "you rode with" in low:
+            m_driver = _DRIVER_RE.search(label)
+            if m_driver and driver_name is None:
+                driver_name = clean_text(m_driver.group(1))
+            if driver_rating is None:
+                driver_rating = _parse_driver_rating(value)
 
-    if pickup is None or drop is None:
-        timeline_stops: list[str] = []
+    if pickup is None or drop is None or pickup_time is None or drop_time is None:
+        timeline_stops: list[tuple[str | None, str]] = []
         for idx, line in enumerate(lines):
             stop_match = _TIMELINE_STOP_RE.match(line)
             if stop_match:
                 loc = clean_text(stop_match.group("loc"))
+                stop_time = _normalize_clock_label(stop_match.group("time"))
                 if loc and not re.search(r"^(?:₹|rs|inr|\d+\.\d+\s*km)", loc, re.IGNORECASE):
-                    timeline_stops.append(loc)
+                    timeline_stops.append((stop_time, loc))
             elif _TIMELINE_ONLY_TIME_RE.match(line) and idx + 1 < len(lines):
                 next_loc = clean_text(lines[idx + 1])
                 if (
@@ -195,10 +328,25 @@ def _extract_route_details(
                     and not _TIMELINE_ONLY_TIME_RE.match(next_loc)
                     and not re.search(r"^(?:₹|rs|inr|thanks\s+for|download|total|suggested|payments?)", next_loc, re.IGNORECASE)
                 ):
-                    timeline_stops.append(next_loc)
+                    timeline_stops.append((_normalize_clock_label(line), next_loc))
         if len(timeline_stops) >= 2:
-            pickup = pickup or timeline_stops[0][:240]
-            drop = drop or timeline_stops[-1][:240]
+            pickup_time = pickup_time or timeline_stops[0][0]
+            pickup = pickup or timeline_stops[0][1][:240]
+            drop_time = drop_time or timeline_stops[-1][0]
+            drop = drop or timeline_stops[-1][1][:240]
+
+    if license_plate is None:
+        for idx, line in enumerate(lines):
+            cleaned_line = clean_text(line)
+            inline_plate = _LICENSE_PLATE_INLINE_RE.match(cleaned_line)
+            if inline_plate:
+                license_plate = clean_text(inline_plate.group(1)).upper()
+                break
+            if re.match(r"^license\s*plate\s*:?\s*$", cleaned_line, re.IGNORECASE) and idx + 1 < len(lines):
+                next_plate = clean_text(lines[idx + 1])
+                if _LICENSE_PLATE_VALUE_RE.match(next_plate) and any(ch.isdigit() for ch in next_plate):
+                    license_plate = next_plate.upper()
+                    break
 
     distance_km: float | None = None
     dist_match = _DISTANCE_RE.search(body_text)
@@ -217,15 +365,28 @@ def _extract_route_details(
         if total_mins > 0:
             duration_minutes = total_mins
 
-    driver_match = _DRIVER_RE.search(body_text)
-    driver_name = clean_text(driver_match.group(1)) if driver_match else None
+    if driver_name is None:
+        driver_match = _DRIVER_RE.search(body_text)
+        driver_name = clean_text(driver_match.group(1)) if driver_match else None
+
+    if driver_rating is None:
+        for idx, line in enumerate(lines):
+            if line.lower().startswith("you rode with ") and idx + 1 < len(lines):
+                parsed_rating = _parse_driver_rating(lines[idx + 1])
+                if parsed_rating is not None:
+                    driver_rating = parsed_rating
+                    break
 
     return {
         "pickup": pickup,
         "drop": drop,
+        "pickup_time": pickup_time,
+        "drop_time": drop_time,
         "distance_km": distance_km,
         "duration_minutes": duration_minutes,
+        "license_plate": license_plate,
         "driver_name": driver_name,
+        "driver_rating": driver_rating,
     }
 
 
@@ -426,7 +587,7 @@ class UberEmailParser(BaseEmailParser):
 
     service_name: str = ServiceName.UBER.value
     vertical: str = Vertical.RIDES.value
-    parser_version: str = "1.3.0"
+    parser_version: str = "1.4.0"
 
     async def can_parse(self, sender: str, subject: str) -> bool:
         """Return True for transactional Uber trip receipts while filtering promos/OTPs."""
@@ -470,6 +631,7 @@ class UberEmailParser(BaseEmailParser):
         )
         payment_method = extract_payment_method(body_text, pairs)
         route = _extract_route_details(pairs, lines, body_text)
+        map_details = _extract_uber_map_details(soup)
 
         items, charges, discounts, total_paid = extract_uber_financials(
             pairs, body_text, vehicle_type
@@ -484,9 +646,18 @@ class UberEmailParser(BaseEmailParser):
             "vehicle_type": vehicle_type,
             "pickup": route["pickup"],
             "drop": route["drop"],
+            "pickup_time": route["pickup_time"],
+            "drop_time": route["drop_time"],
             "distance_km": route["distance_km"],
             "duration_minutes": route["duration_minutes"],
+            "license_plate": route["license_plate"],
             "driver_name": route["driver_name"],
+            "driver_rating": route["driver_rating"],
+            "pickup_lat": map_details["pickup_lat"],
+            "pickup_lng": map_details["pickup_lng"],
+            "drop_lat": map_details["drop_lat"],
+            "drop_lng": map_details["drop_lng"],
+            "route_map_url": map_details["route_map_url"],
             "order_date_has_time": order_date_has_time,
         }
 

@@ -1451,9 +1451,13 @@ class PDFBillParser(BaseEmailParser):
                 "vehicle_type": vehicle_type,
                 "pickup": route["pickup"],
                 "drop": route["drop"],
+                "pickup_time": route["pickup_time"],
+                "drop_time": route["drop_time"],
                 "distance_km": route["distance_km"],
                 "duration_minutes": route["duration_minutes"],
+                "license_plate": route["license_plate"],
                 "driver_name": route["driver_name"],
+                "driver_rating": route["driver_rating"],
             }
             return self._finalize_pdf_bill(
                 service=service,

@@ -990,6 +990,17 @@ def _parse_positive_float(raw_value: Any) -> float | None:
     return parsed
 
 
+def _parse_coord(raw_value: Any) -> float | None:
+    """Parse a finite latitude/longitude value safely while ignoring booleans."""
+    if raw_value is None or isinstance(raw_value, bool):
+        return None
+    try:
+        parsed = float(raw_value)
+    except (TypeError, ValueError):
+        return None
+    return round(parsed, 6)
+
+
 def _build_rides_insights(
     docs: list[dict[str, Any]],
     *,
@@ -1066,6 +1077,10 @@ def _build_rides_insights(
                     "dist_sum": 0.0,
                     "dist_count": 0,
                     "surge_total": 0.0,
+                    "pickup_lat": None,
+                    "pickup_lng": None,
+                    "drop_lat": None,
+                    "drop_lng": None,
                 },
             )
             r_bucket["ride_count"] += 1
@@ -1074,6 +1089,18 @@ def _build_rides_insights(
             if distance is not None:
                 r_bucket["dist_sum"] = round(r_bucket["dist_sum"] + distance, 2)
                 r_bucket["dist_count"] += 1
+            if r_bucket["pickup_lat"] is None:
+                p_lat = _parse_coord(metadata.get("pickup_lat"))
+                p_lng = _parse_coord(metadata.get("pickup_lng"))
+                if p_lat is not None and p_lng is not None:
+                    r_bucket["pickup_lat"] = p_lat
+                    r_bucket["pickup_lng"] = p_lng
+            if r_bucket["drop_lat"] is None:
+                d_lat = _parse_coord(metadata.get("drop_lat"))
+                d_lng = _parse_coord(metadata.get("drop_lng"))
+                if d_lat is not None and d_lng is not None:
+                    r_bucket["drop_lat"] = d_lat
+                    r_bucket["drop_lng"] = d_lng
 
         vehicle = (
             str(metadata.get("vehicle_type") or doc.get("merchant_name") or "").strip()
@@ -1122,6 +1149,10 @@ def _build_rides_insights(
                 if val["dist_count"] > 0
                 else None,
                 surge_total=val["surge_total"],
+                pickup_lat=val["pickup_lat"],
+                pickup_lng=val["pickup_lng"],
+                drop_lat=val["drop_lat"],
+                drop_lng=val["drop_lng"],
             )
             for val in route_acc.values()
         ),
