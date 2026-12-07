@@ -584,3 +584,217 @@ async def test_uber_auto_saver_suggested_fare_stacked_stops_and_promo_rejection(
         )
         is None
     )
+
+
+async def test_uber_wait_time_with_suggested_fare_trip_details_vehicles_and_metro() -> None:
+    """Uber parser keeps Suggested fare alongside Wait Time, normalizes Trip details vehicles, and parses Metro tickets."""
+    parser = UberEmailParser()
+
+    wait_time_html = """
+    <html><body>
+      <p>Oct 22, 2026</p>
+      <p>11:45 am</p>
+      <table>
+        <tr><td>Total</td><td>₹697.56</td></tr>
+        <tr><td>Booking fee</td><td>₹44.00</td></tr>
+        <tr><td>Suggested fare</td><td>₹650.18</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Wait Time</td><td>₹0.38</td></tr>
+        <tr><td>Cash</td><td>₹694.06</td></tr>
+        <tr><td>Uber Cash</td><td>₹3.50</td></tr>
+      </table>
+      <p>Trip details</p>
+      <p>Uber Go AC</p>
+      <p>38.60 kilometres, 1 hours 10 minutes</p>
+      <p>11:54 am</p>
+      <p>Urban Living: Laxmi Niwas, Dodsworth Layout, Whitefield, Bengaluru 560066</p>
+      <p>1:05 pm</p>
+      <p>Terminal 2, Gangamuthanahalli, Karnataka 560300</p>
+    </body></html>
+    """
+    go_ac = await parser.parse(
+        wait_time_html,
+        "Your Thursday morning trip with Uber",
+        datetime(2026, 10, 22, 7, 35, tzinfo=timezone.utc),
+    )
+    assert go_ac is not None
+    assert go_ac.merchant_name == "Uber Go AC"
+    assert go_ac.metadata["vehicle_type"] == "Uber Go AC"
+    assert go_ac.detail_level == DetailLevel.FULL
+    assert [item.name for item in go_ac.items] == ["Uber Go AC Fare", "Wait Time"]
+    assert go_ac.items_subtotal == 650.56
+    assert go_ac.charges.convenience_fee == 44.0
+    assert go_ac.charges.other_charges == 3.0
+    assert go_ac.metadata["duration_minutes"] == 70
+    assert go_ac.metadata["pickup"] == "Urban Living: Laxmi Niwas, Dodsworth Layout, Whitefield, Bengaluru 560066"
+    assert go_ac.metadata["drop"] == "Terminal 2, Gangamuthanahalli, Karnataka 560300"
+
+    auto_wait_html = """
+    <html><body>
+      <p>Oct 6, 2026</p><p>10:01 am</p>
+      <table>
+        <tr><td>Total</td><td>₹323.84</td></tr>
+        <tr><td>Suggested fare</td><td>₹336.85</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Wait Time</td><td>₹1.03</td></tr>
+        <tr><td>Promotion</td><td>-₹17.04</td></tr>
+        <tr><td>Cash</td><td>₹323.84</td></tr>
+      </table>
+      <p>Trip details</p>
+      <p>Auto</p>
+      <p>14.38 kilometres, 55 minutes</p>
+      <p>10:10 am</p>
+      <p>Urban Living: Laxmi Niwas, Whitefield, Bengaluru</p>
+      <p>11:06 am</p>
+      <p>C V Raman Nagar, Bengaluru</p>
+    </body></html>
+    """
+    auto_bill = await parser.parse(
+        auto_wait_html,
+        "Your Tuesday morning trip with Uber",
+        datetime(2026, 10, 6, 5, 36, tzinfo=timezone.utc),
+    )
+    assert auto_bill is not None
+    assert auto_bill.merchant_name == "Uber Auto"
+    assert auto_bill.detail_level == DetailLevel.FULL
+    assert auto_bill.discounts.coupon_discount == 17.04
+    assert auto_bill.items_subtotal == 337.88
+
+    comfort_airport_html = """
+    <html><body>
+      <p>Nov 9, 2026</p><p>9:35 pm</p>
+      <table>
+        <tr><td>Total</td><td>₹1,844.26</td></tr>
+        <tr><td>Booking fee</td><td>₹114.00</td></tr>
+        <tr><td>Suggested fare</td><td>₹1,411.26</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Paid to airport</td><td>₹296.00</td></tr>
+        <tr><td>Toll</td><td>₹120.00</td></tr>
+        <tr><td>Promotion</td><td>-₹100.00</td></tr>
+        <tr><td>Estimated fare</td><td>₹1,399.35</td></tr>
+      </table>
+      <p>Trip details</p>
+      <p>Comfort</p>
+      <p>50.83 kilometres, 1 hours 15 minutes</p>
+    </body></html>
+    """
+    comfort_bill = await parser.parse(
+        comfort_airport_html,
+        "Your Monday evening trip with Uber",
+        datetime(2026, 11, 9, 17, 23, tzinfo=timezone.utc),
+    )
+    assert comfort_bill is not None
+    assert comfort_bill.merchant_name == "Uber Comfort"
+    assert comfort_bill.detail_level == DetailLevel.FULL
+    assert comfort_bill.charges.convenience_fee == 114.0
+    assert comfort_bill.charges.other_charges == 419.0
+    assert comfort_bill.metadata["duration_minutes"] == 75
+
+    non_ac_html = """
+    <html><body>
+      <p>Nov 15, 2026</p><p>10:20 pm</p>
+      <table>
+        <tr><td>Total</td><td>₹499.79</td></tr>
+        <tr><td>Booking fee</td><td>₹4.90</td></tr>
+        <tr><td>Suggested fare</td><td>₹491.89</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+      </table>
+      <p>Trip details</p>
+      <p>Non AC Saver</p>
+      <p>19.94 kilometres, 39 minutes</p>
+    </body></html>
+    """
+    non_ac_bill = await parser.parse(
+        non_ac_html,
+        "Your Sunday evening trip with Uber",
+        datetime(2026, 11, 15, 17, 34, tzinfo=timezone.utc),
+    )
+    assert non_ac_bill is not None
+    assert non_ac_bill.merchant_name == "Non AC Saver"
+    assert non_ac_bill.detail_level == DetailLevel.FULL
+
+    metro_html = """
+    <html><body>
+      <p>Oct 13, 2026</p><p>4:32 pm</p>
+      <p>Here is the receipt for your metro ticket.</p>
+      <table>
+        <tr><td>Total</td><td>₹70.00</td></tr>
+        <tr><td>Ticket fare</td><td>₹70.00</td></tr>
+        <tr><td>Purchase ID</td><td>39f04609-ad70-40a7-bb83-3189e7550c27</td></tr>
+      </table>
+    </body></html>
+    """
+    metro_bill = await parser.parse(
+        metro_html,
+        "Uber: Your public transport ticket receipt",
+        datetime(2026, 10, 13, 11, 3, tzinfo=timezone.utc),
+    )
+    assert metro_bill is not None
+    assert metro_bill.merchant_name == "Uber Metro"
+    assert metro_bill.order_ref == "39f04609-ad70-40a7-bb83-3189e7550c27"
+    assert metro_bill.detail_level == DetailLevel.FULL
+
+
+async def test_uber_extracts_times_license_plate_driver_rating_and_map_coords() -> None:
+    """Uber parser captures pickup/drop clock times, license plate, lowercase driver + rating, and static-map coords."""
+    parser = UberEmailParser()
+    html = """
+    <html><body>
+      <p>Nov 30, 2026</p>
+      <p>3:50 PM</p>
+      <table>
+        <tr><td>Total</td><td>₹168.68</td></tr>
+        <tr><td>Suggested fare</td><td>₹165.68</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Cash</td><td>₹168.68</td></tr>
+      </table>
+      <p>Trip details</p>
+      <p>Auto Saver</p>
+      <p>8.37 kilometres, 27 minutes</p>
+      <p>License Plate:</p>
+      <p>KA02AE9053</p>
+      <p>3:52 pm</p>
+      <p>43, Bairasandra Main Rd, Bengaluru 560093</p>
+      <p>4:19 pm</p>
+      <p>Shop No 656, ITPL Main Rd, Bengaluru 560037</p>
+      <img src="https://static-maps.uber.com/map?width=312&height=358&marker=lat%3A12.97915%24lng%3A77.66624%24icon%3Ahttps%3A%2F%2Fd1a3f4spazzrp4.cloudfront.net%2Freceipt-new%2Forigin%402x.png&marker=lat%3A12.95846%24lng%3A77.71572%24icon%3Ahttps%3A%2F%2Fd1a3f4spazzrp4.cloudfront.net%2Freceipt-new%2Fdestination%402x.png" alt="" />
+      <p>You rode with shivakumar</p>
+      <p>4.98</p>
+    </body></html>
+    """
+    bill = await parser.parse(
+        html,
+        "Your Monday afternoon trip with Uber",
+        datetime(2026, 11, 30, 10, 50, tzinfo=timezone.utc),
+    )
+    assert bill is not None
+    assert bill.merchant_name == "Auto Saver"
+    assert bill.detail_level == DetailLevel.FULL
+    assert bill.metadata["pickup_time"] == "3:52 PM"
+    assert bill.metadata["drop_time"] == "4:19 PM"
+    assert bill.metadata["license_plate"] == "KA02AE9053"
+    assert bill.metadata["driver_name"] == "shivakumar"
+    assert bill.metadata["driver_rating"] == 4.98
+    assert bill.metadata["pickup_lat"] == 12.97915
+    assert bill.metadata["pickup_lng"] == 77.66624
+    assert bill.metadata["drop_lat"] == 12.95846
+    assert bill.metadata["drop_lng"] == 77.71572
+    assert bill.metadata["route_map_url"].startswith("https://static-maps.uber.com/map?")
+
+    bike_html = """
+    <html><body>
+      <table><tr><td>Trip Fare</td><td>₹55.00</td></tr><tr><td>Total</td><td>₹55.00</td></tr></table>
+      <p>Trip details</p>
+      <p>Bike</p>
+      <p>3.2 km, 11 mins</p>
+      <p>License Plate: KA05XY1122</p>
+    </body></html>
+    """
+    bike_bill = await parser.parse(
+        bike_html,
+        "Your trip with Uber",
+        datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc),
+    )
+    assert bike_bill is not None
+    assert bike_bill.merchant_name == "Uber Moto"
+    assert bike_bill.metadata["license_plate"] == "KA05XY1122"

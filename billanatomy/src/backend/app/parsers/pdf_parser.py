@@ -1427,7 +1427,7 @@ class PDFBillParser(BaseEmailParser):
         payment_method = extract_payment_method(body_text, signals.pairs)
 
         if service == ServiceName.UBER.value:
-            vehicle_type = _detect_vehicle_type(body_text, title_hint)
+            vehicle_type = _detect_vehicle_type(body_text, title_hint, lines)
             order_ref = extract_order_ref(body_text, _UBER_TRIP_REF_PATTERNS)
             order_date, has_order_time = extract_datetime_with_precision(
                 body_text,
@@ -1451,9 +1451,13 @@ class PDFBillParser(BaseEmailParser):
                 "vehicle_type": vehicle_type,
                 "pickup": route["pickup"],
                 "drop": route["drop"],
+                "pickup_time": route["pickup_time"],
+                "drop_time": route["drop_time"],
                 "distance_km": route["distance_km"],
                 "duration_minutes": route["duration_minutes"],
+                "license_plate": route["license_plate"],
                 "driver_name": route["driver_name"],
+                "driver_rating": route["driver_rating"],
             }
             return self._finalize_pdf_bill(
                 service=service,

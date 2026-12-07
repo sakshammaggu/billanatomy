@@ -32,7 +32,7 @@ class BaseEmailParser(ABC):
 Restaurant, items×qty, delivery/platform/packaging, taxes, coupon, tip, total, order ID
 
 ### 2. Uber (`parsers/uber.py` — Rides)
-Pickup/drop, distance/duration, base fare, surge, taxes, tip, total, trip ID (stored in `bill.metadata`)
+Vehicle type (`Auto Saver`, `Uber Auto`, `Uber Go`, `Uber Go AC`, `Uber Moto`/Bike, `Non AC Saver`, `Uber Comfort`, `Uber Premier`, `Uber Metro`, etc.), pickup/drop addresses & clock times (`pickup_time`, `drop_time`), distance/duration, license plate, driver name & rating, static-map GPS coordinates (`pickup_lat`, `pickup_lng`, `drop_lat`, `drop_lng`, `route_map_url`), base/suggested fare + wait time, surge, booking fee, insurance/tolls, taxes, tip, total, trip/purchase ID (stored in `bill.metadata`)
 
 ### 3. Blinkit (`parsers/blinkit.py` — Quick Commerce)
 Items×qty, handling/delivery/small-cart fee, discounts, total, order ID, plus `extract_blinkit_invoice_links` for emails that link to a hosted PDF invoice (resolved during sync in PR 8 via `services/blinkit_invoice.py`).

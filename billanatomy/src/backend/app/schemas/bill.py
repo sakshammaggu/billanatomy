@@ -161,6 +161,10 @@ class BillFilters(BaseModel):
     tags: list[str] | None = None
     min_rating: int | None = Field(default=None, ge=1, le=5)
     source_type: SourceType | None = None
+    vehicle_type: str | None = None
+    pickup: str | None = None
+    drop: str | None = None
+    has_surge: bool | None = None
     search: str | None = None
 
     @field_validator("service")
@@ -238,7 +242,7 @@ class BillFilters(BaseModel):
         normalized = normalize_tags(value)
         return normalized or None
 
-    @field_validator("merchant", "tag", "search", mode="before")
+    @field_validator("merchant", "tag", "search", "vehicle_type", "pickup", "drop", mode="before")
     @classmethod
     def clean_text_filters(cls, value: str | None) -> str | None:
         """Strip whitespace from text filters."""
@@ -268,6 +272,31 @@ class BillFilters(BaseModel):
         return self
 
 
+_SUMMARY_METADATA_KEYS: tuple[str, ...] = (
+    "vehicle_type",
+    "pickup",
+    "drop",
+    "pickup_time",
+    "drop_time",
+    "distance_km",
+    "duration_minutes",
+    "license_plate",
+    "driver_name",
+    "driver_rating",
+    "pickup_lat",
+    "pickup_lng",
+    "drop_lat",
+    "drop_lng",
+    "venue",
+    "event_type",
+    "event_date",
+    "seats",
+    "ticket_count",
+    "store_name",
+    "restaurant_address",
+)
+
+
 class BillSummary(BaseModel):
     """Compact bill card representation used in list and dashboard responses."""
 
@@ -288,6 +317,7 @@ class BillSummary(BaseModel):
     items_count: int = 0
     detail_level: DetailLevel
     source_type: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
     user_rating: int | None = None
     user_tags: list[str] = Field(default_factory=list)
     is_reviewed: bool = False
@@ -295,6 +325,12 @@ class BillSummary(BaseModel):
     @classmethod
     def from_bill(cls, bill: Bill) -> BillSummary:
         """Build a compact summary DTO from a Bill document."""
+        raw_meta = bill.metadata if isinstance(bill.metadata, dict) else {}
+        compact_meta = {
+            key: raw_meta[key]
+            for key in _SUMMARY_METADATA_KEYS
+            if key in raw_meta and raw_meta[key] is not None and raw_meta[key] != ""
+        }
         return cls(
             id=str(bill.id),
             source_service=bill.source_service,
@@ -303,7 +339,7 @@ class BillSummary(BaseModel):
             merchant_name=bill.merchant_name,
             canonical_merchant=bill.canonical_merchant,
             order_date=bill.order_date,
-            order_date_has_time=bool(bill.metadata.get("order_date_has_time", True)),
+            order_date_has_time=bool(raw_meta.get("order_date_has_time", True)),
             total_paid=bill.total_paid,
             currency=bill.currency,
             hidden_fees_total=bill.hidden_fees_total,
@@ -311,6 +347,7 @@ class BillSummary(BaseModel):
             items_count=len(bill.items),
             detail_level=bill.detail_level,
             source_type=bill.source_type,
+            metadata=compact_meta,
             user_rating=bill.user_rating,
             user_tags=bill.user_tags,
             is_reviewed=bill.is_reviewed,

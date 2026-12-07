@@ -214,3 +214,125 @@ export function computeTotalCharges(charges: BillCharges): number {
     charges.other_charges
   );
 }
+
+export interface RideMetadataInfo {
+  vehicleType: string | null;
+  pickup: string | null;
+  drop: string | null;
+  pickupTime: string | null;
+  dropTime: string | null;
+  distanceKm: number | null;
+  durationMinutes: number | null;
+  licensePlate: string | null;
+  driverName: string | null;
+  driverRating: number | null;
+  pickupLat: number | null;
+  pickupLng: number | null;
+  dropLat: number | null;
+  dropLng: number | null;
+}
+
+function readOptionalString(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readOptionalNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function extractRideMetadata(
+  metadata?: Record<string, unknown> | null
+): RideMetadataInfo {
+  const m = metadata ?? {};
+  return {
+    vehicleType: readOptionalString(m.vehicle_type),
+    pickup: readOptionalString(m.pickup),
+    drop: readOptionalString(m.drop),
+    pickupTime: readOptionalString(m.pickup_time),
+    dropTime: readOptionalString(m.drop_time),
+    distanceKm: readOptionalNumber(m.distance_km),
+    durationMinutes: readOptionalNumber(m.duration_minutes),
+    licensePlate: readOptionalString(m.license_plate),
+    driverName: readOptionalString(m.driver_name),
+    driverRating: readOptionalNumber(m.driver_rating),
+    pickupLat: readOptionalNumber(m.pickup_lat),
+    pickupLng: readOptionalNumber(m.pickup_lng),
+    dropLat: readOptionalNumber(m.drop_lat),
+    dropLng: readOptionalNumber(m.drop_lng),
+  };
+}
+
+export function formatDurationMinutes(minutes: number | null | undefined): string {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
+    return "";
+  }
+  const rounded = Math.round(minutes);
+  const hrs = Math.floor(rounded / 60);
+  const mins = rounded % 60;
+  if (hrs === 0) {
+    return `${mins} min`;
+  }
+  if (mins === 0) {
+    return `${hrs} hr`;
+  }
+  return `${hrs}h ${mins}m`;
+}
+
+export function getGoogleMapsLocationUrl(
+  address?: string | null,
+  lat?: number | null,
+  lng?: number | null
+): string | null {
+  if (
+    typeof lat === "number" &&
+    Number.isFinite(lat) &&
+    typeof lng === "number" &&
+    Number.isFinite(lng)
+  ) {
+    return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+  }
+  if (address && address.trim().length > 0) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address.trim())}`;
+  }
+  return null;
+}
+
+export function getGoogleMapsRouteUrl(options: {
+  pickup?: string | null;
+  drop?: string | null;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
+  dropLat?: number | null;
+  dropLng?: number | null;
+}): string | null {
+  const origin =
+    typeof options.pickupLat === "number" &&
+    Number.isFinite(options.pickupLat) &&
+    typeof options.pickupLng === "number" &&
+    Number.isFinite(options.pickupLng)
+      ? `${options.pickupLat},${options.pickupLng}`
+      : options.pickup?.trim() || "";
+  const destination =
+    typeof options.dropLat === "number" &&
+    Number.isFinite(options.dropLat) &&
+    typeof options.dropLng === "number" &&
+    Number.isFinite(options.dropLng)
+      ? `${options.dropLat},${options.dropLng}`
+      : options.drop?.trim() || "";
+
+  if (!origin || !destination) {
+    return null;
+  }
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+}

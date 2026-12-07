@@ -30,7 +30,7 @@ Props: `label`, `value`, `trend?`, `trendDirection?`, `icon?`, `onClick?`
 ```
 
 ### OrderDetailDrawer (Sheet)
-Slide-out from right. Sections: Items → Charges → Discounts → Total → Source → Review.
+Slide-out from right. Sections: Trip & Route Details (for Rides: visual Pickup/Drop timeline with clock times, license plate, driver rating, and Google Maps pin & full-route links) → Items → Charges → Discounts → Reconciliation → Source & Context → Review.
 
 ### SpendByVerticalBar
 Horizontal stacked bar. Uses vertical colors from color system.
