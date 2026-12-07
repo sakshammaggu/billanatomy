@@ -227,3 +227,11 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Settings", href: "/settings", icon: "settings", section: "system", readyInScaffold: true },
   { label: "System Status", href: "/status", icon: "status", section: "system", readyInScaffold: true },
 ];
+
+export function isRouteReady(href: string): boolean {
+  return NAV_ITEMS.some(
+    (item) =>
+      Boolean(item.readyInScaffold) &&
+      (item.href === href || (item.href !== "/" && href.startsWith(`${item.href}/`)))
+  );
+}

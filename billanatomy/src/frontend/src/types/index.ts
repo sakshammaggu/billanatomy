@@ -406,7 +406,7 @@ export interface BillFiltersParams {
   merchant?: string;
   min_amount?: number;
   max_amount?: number;
-  detail_level?: DetailLevel;
+  detail_level?: DetailLevel | string;
   is_reviewed?: boolean;
   tag?: string;
   min_rating?: number;
@@ -499,4 +499,87 @@ export interface AggregationResponse {
   by_vertical: VerticalSpendBucket[];
   by_service: ServiceSpendBucket[];
   by_fee_type: FeeBreakdownItem[];
+}
+
+export interface DiscountRealitySummary {
+  total_discounts: number;
+  coupon_discounts: number;
+  cashback: number;
+  other_discounts: number;
+  total_hidden_fees: number;
+  net_impact: number;
+  fees_exceeded_discounts: boolean;
+}
+
+export interface ServiceFeeBreakdown {
+  service: string;
+  vertical: string;
+  total_spend: number;
+  total_fees: number;
+  fee_pct_of_spend: number;
+  total_discounts: number;
+  net_impact: number;
+  bill_count: number;
+  avg_fee_per_order: number;
+}
+
+export interface FeeOffenderBill {
+  bill_id: string;
+  source_service: string;
+  vertical: string;
+  merchant_name: string;
+  canonical_merchant?: string | null;
+  order_date: string;
+  total_paid: number;
+  hidden_fees_total: number;
+  fee_pct: number;
+  top_fee_type?: string | null;
+  top_fee_amount: number;
+}
+
+export interface FeeTrendPoint {
+  period: string;
+  total_spend: number;
+  total_hidden_fees: number;
+  total_discounts: number;
+  net_impact: number;
+  fee_pct_of_spend: number;
+  bill_count: number;
+}
+
+export interface FeeStatsResponse {
+  total_spend: number;
+  total_hidden_fees: number;
+  total_taxes: number;
+  total_tips: number;
+  hidden_fees_pct_of_spend: number;
+  bill_count: number;
+  bills_with_fees_count: number;
+  offender_threshold_pct: number;
+  by_fee_type: FeeBreakdownItem[];
+  by_service: ServiceFeeBreakdown[];
+  discount_reality: DiscountRealitySummary;
+  biggest_offenders: FeeOffenderBill[];
+  monthly_trend: FeeTrendPoint[];
+}
+
+export interface TimelineBucket {
+  period: string;
+  period_start: string;
+  total_spend: number;
+  total_hidden_fees: number;
+  total_taxes: number;
+  total_discounts: number;
+  bill_count: number;
+  avg_order_value: number;
+  by_vertical: Record<string, number>;
+  by_service: Record<string, number>;
+}
+
+export interface TimelineStatsResponse {
+  granularity: "day" | "week" | "month";
+  points: TimelineBucket[];
+  total_spend: number;
+  total_hidden_fees: number;
+  total_bills: number;
 }

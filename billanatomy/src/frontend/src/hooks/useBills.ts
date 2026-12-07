@@ -2,12 +2,22 @@
 
 import useSWR from "swr";
 
-import { fetchBillById, fetchBills, fetchOverviewStats } from "@/lib/api";
+import {
+  fetchBillById,
+  fetchBills,
+  fetchFeeStats,
+  fetchOverviewStats,
+  fetchTimelineStats,
+  type FeeStatsQueryParams,
+  type TimelineStatsQueryParams,
+} from "@/lib/api";
 import type {
   AggregationResponse,
   Bill,
   BillFiltersParams,
   BillListResponse,
+  FeeStatsResponse,
+  TimelineStatsResponse,
 } from "@/types";
 
 export const BILLS_SWR_PREFIX = "api-bills";
@@ -45,12 +55,36 @@ export function useBillDetail(billId: string | null) {
 }
 
 export function useOverviewStats(
-  params?: Omit<BillFiltersParams, "sort_by" | "sort_desc" | "page" | "limit">
+  params?: Omit<BillFiltersParams, "sort_by" | "sort_desc" | "page" | "limit"> | null
 ) {
   const serializedParams = params ? JSON.stringify(params) : "";
   return useSWR<AggregationResponse>(
-    [`${BILLS_SWR_PREFIX}-overview`, serializedParams],
-    () => fetchOverviewStats(params),
+    params === null ? null : [`${BILLS_SWR_PREFIX}-overview`, serializedParams],
+    () => fetchOverviewStats(params ?? undefined),
+    {
+      revalidateOnFocus: true,
+      shouldRetryOnError: false,
+    }
+  );
+}
+
+export function useFeeStats(params?: FeeStatsQueryParams | null) {
+  const serializedParams = params ? JSON.stringify(params) : "";
+  return useSWR<FeeStatsResponse>(
+    params === null ? null : [`${BILLS_SWR_PREFIX}-fees`, serializedParams],
+    () => fetchFeeStats(params ?? undefined),
+    {
+      revalidateOnFocus: true,
+      shouldRetryOnError: false,
+    }
+  );
+}
+
+export function useTimelineStats(params?: TimelineStatsQueryParams | null) {
+  const serializedParams = params ? JSON.stringify(params) : "";
+  return useSWR<TimelineStatsResponse>(
+    params === null ? null : [`${BILLS_SWR_PREFIX}-timeline`, serializedParams],
+    () => fetchTimelineStats(params ?? undefined),
     {
       revalidateOnFocus: true,
       shouldRetryOnError: false,
