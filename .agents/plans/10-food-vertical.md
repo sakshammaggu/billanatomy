@@ -22,9 +22,9 @@ Food-specific aggregations: cost split, top restaurants, optional `service` scop
 ---
 
 ## Acceptance Criteria
-- [ ] `/food` and `/food/zomato` render with all sections
-- [ ] `Swiggy` subsection renders with `Soon` badge and disabled state (matching Sidebar `Soon` UX)
-- [ ] Cost split chart accurate
-- [ ] Top restaurants sorted by spend
-- [ ] Order detail drawer shows full breakdown
-- [ ] Direct visit to `/food/swiggy` shows `ComingSoonServiceState`
+- [x] `/food` and `/food/zomato` render with all sections
+- [x] `Swiggy` subsection renders with `Soon` badge and disabled state (matching Sidebar `Soon` UX)
+- [x] Cost split chart accurate
+- [x] Top restaurants sorted by spend
+- [x] Order detail drawer shows full breakdown
+- [x] Direct visit to `/food/swiggy` shows `ComingSoonServiceState`
