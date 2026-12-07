@@ -22,8 +22,9 @@ Ride-specific aggregations: cost/km, surge total, time-of-day analysis, optional
 ---
 
 ## Acceptance Criteria
-- [ ] `/rides` and `/rides/uber` render
-- [ ] `Rapido` subsection renders with `Soon` badge and disabled state
-- [ ] Cost/km calculated correctly
-- [ ] Surge analysis accurate
-- [ ] Time-of-day chart works
+- [x] `/rides` and `/rides/uber` render
+- [x] `Rapido` subsection renders with `Soon` badge and disabled state
+- [x] Cost/km calculated correctly
+- [x] Surge analysis accurate
+- [x] Time-of-day chart works
+- [x] Direct visit to `/rides/rapido` shows `ComingSoonServiceState`

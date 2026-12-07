@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- **PR 11 — Rides Vertical (`/rides` & `/rides/[service]`)**
+  - **Backend Rides Filters, Stats Precision & Uber Parser Fixes (`billanatomy/src/backend`)**:
+    - Updated `UberEmailParser` (`app/parsers/uber.py`, `parser_version = "1.3.0"`) and `PDFBillParser` (`app/parsers/pdf_parser.py`) to keep `Suggested fare` / `Trip fare` alongside add-on `Wait Time` charges (restoring `FULL` reconciliation instead of `parsed_needs_check`), extract exact `Trip details` product labels (`Uber Go AC`, `Non AC Saver`, `Uber Auto`, `Uber Comfort`, `Auto Saver`, plus `Uber Metro` public transport tickets), and parse `Purchase ID` references.
+    - Extended `BillFilters` (`app/schemas/bill.py`), `build_bill_query` (`app/services/bill_service.py`), and `_build_common_filters_dep` (`app/api/bills.py`) with `vehicle_type`, `pickup`, `drop`, and `has_surge` filtering plus ride metadata search (`metadata.pickup`, `metadata.drop`, `metadata.vehicle_type`, `metadata.driver_name`).
+    - Hardened numeric/boolean parsing in `_build_rides_insights` (`app/services/bill_stats.py`) and added API/parser integration tests in `tests/test_bill_api.py`, `tests/test_schemas.py`, and `tests/test_email_parsers.py` (`108 passed`).
+  - **Frontend Rides Vertical & Shared Chart Upgrades (`billanatomy/src/frontend`)**:
+    - Added `vehicle_type`, `pickup`, `drop`, and `has_surge` filter params to `BillFiltersParams` (`src/types/index.ts`), activated `/rides` in `NAV_ITEMS` (`src/lib/constants.ts`) so Sidebar `All Rides` and `Uber` links are live while `Rapido` keeps its disabled `Soon` badge, and linked Overview/Status navigation directly to `/rides`.
+    - Upgraded `CostSplitStack.tsx` (distinct `other_charges` stone segment and `platform_fee` vs Rides amber contrast guard) and `SpendTimelineCard.tsx` (`feesColor` prop so Rides base fare and fee bars remain clearly separated).
+    - Built Rides vertical components (`src/components/rides/`): `RidesCostByHourCard` (horizontal Recharts time-of-day bar chart with `₹/km`, `Avg fare`, and `Rides` modes, surge-hour highlighting, and peak/lowest badges), `FrequentRoutesCard` (ranked pickup → drop corridors with avg fare, avg km, surge totals, and click-to-filter), `RidesBreakdownCard` (`Where your money went` cost stack + surge summary + clickable `Ride types & vehicles`), `RidesDashboardView`, and `RidesServiceRouteView`.
+    - Added Next.js 16 Cache-Components-safe routes `src/app/rides/page.tsx` (`/rides`) and `src/app/rides/[service]/page.tsx` (`/rides/uber`, `/rides/rapido` rendering `ComingSoonServiceState`, and clean fallback for unknown slugs).
+
 - **PR 10 — Food Vertical (`/food` & `/food/[service]`)**
   - **Backend Cost Split Precision & Food Tests (`billanatomy/src/backend`)**:
     - Refined `_build_cost_split` (`app/services/bill_stats.py`) so `totals_only` bills with upfront coupon discounts restore pre-discount base item spend (`total_paid + upfront_discount - hidden_fees - taxes - tip`) accurately.
