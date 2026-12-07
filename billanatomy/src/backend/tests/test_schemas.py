@@ -83,9 +83,14 @@ def test_bill_update_and_filter_validation() -> None:
     with pytest.raises(ValidationError, match="min_amount"):
         BillFilters(min_amount=500.0, max_amount=100.0)
 
-    qc_filter = BillFilters(vertical="quick-commerce", services=["Zomato", "zomato", "Blinkit"])
+    qc_filter = BillFilters(
+        vertical="quick-commerce",
+        services=["Zomato", "zomato", "Blinkit"],
+        detail_levels=[DetailLevel.TOTALS_ONLY, DetailLevel.TOTALS_ONLY, DetailLevel.PARSED_NEEDS_CHECK],
+    )
     assert qc_filter.vertical == "quick_commerce"
     assert qc_filter.services == ["zomato", "blinkit"]
+    assert qc_filter.detail_levels == [DetailLevel.TOTALS_ONLY, DetailLevel.PARSED_NEEDS_CHECK]
 
     with pytest.raises(ValidationError, match="charges cannot be null"):
         BillUpdate(charges=None)

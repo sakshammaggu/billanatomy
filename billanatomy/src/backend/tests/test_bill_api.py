@@ -480,6 +480,26 @@ async def test_list_bills_filters_sorting_dates_and_pagination(
     assert reviewed_only["total"] == 1
     assert reviewed_only["items"][0]["order_ref"] == "ZOM-102"
 
+    # Multi-detail_level CSV & repeated query params (orders needing attention)
+    attention_csv = (
+        await client.get("/api/bills?detail_level=totals_only,parsed_needs_check")
+    ).json()
+    assert attention_csv["total"] == 2
+    assert {i["order_ref"] for i in attention_csv["items"]} == {"UBR-202", "DST-401"}
+
+    attention_rep = (
+        await client.get("/api/bills?detail_level=totals_only&detail_level=parsed_needs_check")
+    ).json()
+    assert attention_rep["total"] == 2
+    assert {i["order_ref"] for i in attention_rep["items"]} == {"UBR-202", "DST-401"}
+
+    assert (await client.get("/api/bills?detail_level=full")).json()["total"] == 5
+    attention_overview = (
+        await client.get("/api/bills/stats/overview?detail_level=totals_only,parsed_needs_check")
+    ).json()
+    assert attention_overview["bill_count"] == 2
+    assert (await client.get("/api/bills?detail_level=invalid_level")).status_code == 422
+
 
 async def test_overview_fees_merchants_timeline_and_ratings_stats(
     bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
