@@ -155,6 +155,7 @@ class BillFilters(BaseModel):
     min_amount: float | None = Field(default=None, ge=0.0)
     max_amount: float | None = Field(default=None, ge=0.0)
     detail_level: DetailLevel | None = None
+    detail_levels: list[DetailLevel] | None = None
     is_reviewed: bool | None = None
     tag: str | None = None
     tags: list[str] | None = None
@@ -210,6 +211,22 @@ class BillFilters(BaseModel):
             if slug not in seen:
                 seen.add(slug)
                 result.append(slug)
+        return result or None
+
+    @field_validator("detail_levels")
+    @classmethod
+    def normalize_detail_level_list(
+        cls, value: list[DetailLevel] | None
+    ) -> list[DetailLevel] | None:
+        """Deduplicate detail_level filter list while preserving order."""
+        if value is None:
+            return None
+        seen: set[DetailLevel] = set()
+        result: list[DetailLevel] = []
+        for item in value:
+            if item not in seen:
+                seen.add(item)
+                result.append(item)
         return result or None
 
     @field_validator("tags")

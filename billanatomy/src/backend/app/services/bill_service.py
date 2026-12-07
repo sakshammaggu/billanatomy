@@ -52,7 +52,12 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
     elif filters.vertical:
         query["vertical"] = filters.vertical
 
-    if filters.detail_level is not None:
+    if filters.detail_levels:
+        if len(filters.detail_levels) == 1:
+            query["detail_level"] = filters.detail_levels[0].value
+        else:
+            query["detail_level"] = {"$in": [level.value for level in filters.detail_levels]}
+    elif filters.detail_level is not None:
         query["detail_level"] = filters.detail_level.value
     if filters.is_reviewed is not None:
         query["is_reviewed"] = filters.is_reviewed
