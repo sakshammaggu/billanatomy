@@ -1,21 +1,27 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import {
-  Activity,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
   AlertTriangle,
-  ArrowRight,
+  Calculator,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Database,
-  Layers,
-  Mail,
+  Filter,
+  IndianRupee,
+  Percent,
   Receipt,
-  Server,
+  ShoppingBag,
   Upload,
+  X,
   XCircle,
 } from "lucide-react";
 import { useSWRConfig } from "swr";
@@ -24,15 +30,17 @@ import { GmailConnectionCard } from "@/components/auth";
 import { BillCard, OrderDetailDrawer } from "@/components/bills";
 import {
   BillListSkeleton,
+  DetailCoverageBadge,
   EmptyState,
+  InsightsPanel,
   KPICard,
+  LiveSystemPulse,
+  MonthPicker,
+  SpendByVerticalBar,
+  SpendTimelineCard,
+  type OverviewInsightItem,
 } from "@/components/dashboard";
 import { AppShell, ServiceSubsectionBar } from "@/components/layout";
-import {
-  FeatureStatusBadge,
-  LiveServicesGrid,
-  LiveVerticalsGrid,
-} from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,18 +51,28 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   SYSTEM_STATUS_SWR_KEY,
   isBillsCacheKey,
   useAuthStatus,
   useBills,
+  useFeeStats,
   useHealth,
+  useOverviewStats,
   useSystemStatus,
+  useTimelineStats,
 } from "@/hooks";
-import { API_BASE_URL, getApiErrorMessage, uploadBillPdf } from "@/lib/api";
-import { DETAIL_LEVEL_META } from "@/lib/constants";
-import { formatINR } from "@/lib/utils";
+import { getApiErrorMessage, uploadBillPdf } from "@/lib/api";
+import { VERTICAL_META, isRouteReady } from "@/lib/constants";
+import {
+  formatINR,
+  formatMonthLabel,
+  formatRelativeTime,
+  getLocalTimezoneOffsetMinutes,
+  getMonthDateBounds,
+  isValidMonthKey,
+  shiftMonthKey,
+} from "@/lib/utils";
 import type { Vertical } from "@/types";
 
 const SUBSECTION_VERTICALS: Array<{ id: Vertical; label: string }> = [
@@ -64,16 +82,22 @@ const SUBSECTION_VERTICALS: Array<{ id: Vertical; label: string }> = [
   { id: "events", label: "Events" },
 ];
 
-const SUBSECTION_VERTICAL_IDS = new Set<string>(
-  SUBSECTION_VERTICALS.map((v) => v.id)
-);
-
+const ALL_VERTICAL_IDS = new Set<string>(Object.keys(VERTICAL_META));
 const PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
+const NOOP_SUBSCRIBE = () => () => {};
+const getServerTzOffset = () => 330;
 
-function UrlBillFilterSync({
-  onSelectUrlFilter,
+interface UrlSyncPayload {
+  month: string | null;
+  vertical: Vertical | null;
+  service: string | null;
+  attention: boolean;
+}
+
+function UrlOverviewSync({
+  onApplyUrlState,
 }: {
-  onSelectUrlFilter: (vertical: Vertical | null, service: string | null) => void;
+  onApplyUrlState: (payload: UrlSyncPayload) => void;
 }) {
   const searchParams = useSearchParams();
   const lastAppliedQueryRef = useRef<string | null>(null);
@@ -86,77 +110,236 @@ function UrlBillFilterSync({
     const previousQuery = lastAppliedQueryRef.current;
     lastAppliedQueryRef.current = queryKey;
 
+    const rawMonth = searchParams.get("month");
     const rawVertical = searchParams.get("vertical");
     const rawService = searchParams.get("service");
-    if (rawVertical && SUBSECTION_VERTICAL_IDS.has(rawVertical)) {
-      onSelectUrlFilter(
-        rawVertical as Vertical,
-        rawService && rawService.trim().length > 0 ? rawService.trim() : null
-      );
-      return;
+    const rawAttention = searchParams.get("attention");
+
+    const parsedMonth = isValidMonthKey(rawMonth)
+      ? rawMonth
+      : rawMonth === "all"
+        ? "all"
+        : previousQuery !== null &&
+            previousQuery.includes("month=") &&
+            queryKey === ""
+          ? "all"
+          : null;
+    const parsedVertical =
+      rawVertical && ALL_VERTICAL_IDS.has(rawVertical)
+        ? (rawVertical as Vertical)
+        : null;
+    const parsedService =
+      rawService && rawService.trim().length > 0 ? rawService.trim() : null;
+    const parsedAttention = rawAttention === "1" || rawAttention === "true";
+
+    if (
+      previousQuery !== null ||
+      parsedMonth !== null ||
+      parsedVertical !== null ||
+      parsedAttention
+    ) {
+      onApplyUrlState({
+        month: parsedMonth,
+        vertical: parsedVertical,
+        service: parsedService,
+        attention: parsedAttention,
+      });
     }
-    if (previousQuery !== null && !rawVertical) {
-      onSelectUrlFilter(null, null);
-    }
-  }, [queryKey, searchParams, onSelectUrlFilter]);
+  }, [queryKey, searchParams, onApplyUrlState]);
 
   return null;
 }
 
+function computeMoMTrend(
+  current: number | undefined,
+  previous: number | undefined,
+  prevShortLabel: string | null
+): {
+  trend?: string;
+  direction: "up" | "down" | "neutral";
+} {
+  if (
+    current === undefined ||
+    previous === undefined ||
+    previous <= 0 ||
+    !prevShortLabel
+  ) {
+    return { direction: "neutral" };
+  }
+  const pct = Math.round(((current - previous) / previous) * 100);
+  if (pct === 0) {
+    return { trend: `0% vs ${prevShortLabel}`, direction: "neutral" };
+  }
+  const sign = pct > 0 ? "+" : "";
+  return {
+    trend: `${sign}${pct}% vs ${prevShortLabel}`,
+    direction: pct > 0 ? "up" : "down",
+  };
+}
+
+function scrollToSection(id: string) {
+  const el = document.getElementById(id);
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
 export default function HomePage() {
+  const router = useRouter();
   const { mutate: mutateGlobal } = useSWRConfig();
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [filterVertical, setFilterVertical] = useState<Vertical>("quick_commerce");
-  const [filterService, setFilterService] = useState<string | null>(null);
+
+  const [selectedMonth, setSelectedMonth] = useState<string>("all");
+  const tzOffsetMinutes = useSyncExternalStore(
+    NOOP_SUBSCRIBE,
+    getLocalTimezoneOffsetMinutes,
+    getServerTzOffset
+  );
+
   const [useVerticalFilter, setUseVerticalFilter] = useState(false);
+  const [filterVertical, setFilterVertical] =
+    useState<Vertical>("quick_commerce");
+  const [filterService, setFilterService] = useState<string | null>(null);
+  const [needsAttentionOnly, setNeedsAttentionOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<"order_date" | "total_paid">(
+    "order_date"
+  );
+
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(10);
+
   const [isUploadingPdf, setIsUploadingPdf] = useState(false);
   const [uploadNotice, setUploadNotice] = useState("");
   const [uploadError, setUploadError] = useState("");
 
-  const handleSelectUrlFilter = useCallback(
-    (vertical: Vertical | null, service: string | null) => {
-      if (vertical) {
-        setUseVerticalFilter(true);
-        setFilterVertical(vertical);
-        setFilterService(service);
-      } else {
-        setUseVerticalFilter(false);
-        setFilterService(null);
+  const syncBrowserUrl = useCallback(
+    (next: {
+      month: string;
+      vertical: Vertical | null;
+      service: string | null;
+      attention: boolean;
+    }) => {
+      if (typeof window === "undefined") {
+        return;
       }
-      setPage(1);
+      const params = new URLSearchParams();
+      if (next.month !== "all") {
+        params.set("month", next.month);
+      }
+      if (next.vertical) {
+        params.set("vertical", next.vertical);
+        if (next.service) {
+          params.set("service", next.service);
+        }
+      }
+      if (next.attention) {
+        params.set("attention", "1");
+      }
+      const qs = params.toString();
+      const target = qs ? `/?${qs}` : "/";
+      window.history.replaceState(null, "", target);
     },
     []
   );
 
+  const handleApplyUrlState = useCallback((payload: UrlSyncPayload) => {
+    if (payload.month !== null) {
+      setSelectedMonth(payload.month);
+    }
+    if (payload.vertical) {
+      setUseVerticalFilter(true);
+      setFilterVertical(payload.vertical);
+      setFilterService(payload.service);
+    } else {
+      setUseVerticalFilter(false);
+      setFilterService(null);
+    }
+    setNeedsAttentionOnly(payload.attention);
+    setPage(1);
+  }, []);
+
+  const monthBounds =
+    selectedMonth !== "all" ? getMonthDateBounds(selectedMonth) : null;
+  const prevMonthKey =
+    selectedMonth !== "all" ? shiftMonthKey(selectedMonth, -1) : null;
+  const prevMonthBounds = prevMonthKey
+    ? getMonthDateBounds(prevMonthKey)
+    : null;
+  const prevMonthShort = prevMonthKey
+    ? formatMonthLabel(prevMonthKey, "short").split(" ")[0]
+    : null;
+
+  const statsDateParams = monthBounds
+    ? { date_from: monthBounds.dateFrom, date_to: monthBounds.dateTo }
+    : undefined;
+
   const {
     data: health,
     isLoading: isHealthLoading,
-    isValidating,
     error: healthError,
     mutate: mutateHealth,
   } = useHealth();
   const { data: authStatus, isLoading: isAuthLoading } = useAuthStatus();
-  const {
-    data: systemStatus,
-    isLoading: isStatusLoading,
-    isValidating: isStatusValidating,
-    error: statusError,
-    mutate: mutateStatus,
-  } = useSystemStatus();
+  const { data: systemStatus, isLoading: isStatusLoading } = useSystemStatus();
 
-  const billsQueryParams = useVerticalFilter
-    ? {
-        vertical: filterVertical,
-        service: filterService ?? undefined,
-        page,
-        limit: pageSize,
-        sort_by: "order_date" as const,
-      }
-    : { page, limit: pageSize, sort_by: "order_date" as const };
+  const {
+    data: overview,
+    isLoading: isOverviewLoading,
+    error: overviewError,
+  } = useOverviewStats(statsDateParams);
+
+  const { data: prevOverview } = useOverviewStats(
+    prevMonthBounds
+      ? {
+          date_from: prevMonthBounds.dateFrom,
+          date_to: prevMonthBounds.dateTo,
+        }
+      : null
+  );
+
+  const { data: feeStats, isLoading: isFeeStatsLoading } = useFeeStats({
+    ...statsDateParams,
+    offender_threshold_pct: 25,
+    offenders_limit: 5,
+    tz_offset_minutes: tzOffsetMinutes,
+  });
+
+  const { data: monthlyTimeline, isLoading: isMonthlyTimelineLoading } =
+    useTimelineStats({
+      granularity: "month",
+      tz_offset_minutes: tzOffsetMinutes,
+    });
+
+  const { data: dailyTimeline, isLoading: isDailyTimelineLoading } =
+    useTimelineStats(
+      monthBounds
+        ? {
+            granularity: "day",
+            date_from: monthBounds.dateFrom,
+            date_to: monthBounds.dateTo,
+            tz_offset_minutes: tzOffsetMinutes,
+          }
+        : null
+    );
+
+  const billsQueryParams = {
+    ...(monthBounds
+      ? { date_from: monthBounds.dateFrom, date_to: monthBounds.dateTo }
+      : {}),
+    ...(useVerticalFilter
+      ? { vertical: filterVertical, service: filterService ?? undefined }
+      : {}),
+    ...(needsAttentionOnly
+      ? { detail_level: "totals_only,parsed_needs_check" }
+      : {}),
+    page,
+    limit: pageSize,
+    sort_by: sortBy,
+    sort_desc: true,
+  };
 
   const {
     data: billsData,
@@ -165,10 +348,128 @@ export default function HomePage() {
     mutate: mutateBills,
   } = useBills(billsQueryParams);
 
-  const handleRefreshAll = () => {
-    void mutateHealth();
-    void mutateStatus();
-    void mutateBills();
+  const handleSelectMonth = (nextMonth: string) => {
+    setSelectedMonth(nextMonth);
+    setPage(1);
+    syncBrowserUrl({
+      month: nextMonth,
+      vertical: useVerticalFilter ? filterVertical : null,
+      service: useVerticalFilter ? filterService : null,
+      attention: needsAttentionOnly,
+    });
+  };
+
+  const handleSelectVerticalFilter = (vertical: string | null) => {
+    if (!vertical) {
+      setUseVerticalFilter(false);
+      setFilterService(null);
+      setPage(1);
+      syncBrowserUrl({
+        month: selectedMonth,
+        vertical: null,
+        service: null,
+        attention: needsAttentionOnly,
+      });
+      return;
+    }
+    const normalized = vertical as Vertical;
+    setUseVerticalFilter(true);
+    setFilterVertical(normalized);
+    setFilterService(null);
+    setPage(1);
+    syncBrowserUrl({
+      month: selectedMonth,
+      vertical: normalized,
+      service: null,
+      attention: needsAttentionOnly,
+    });
+  };
+
+  const handleSelectServiceFilter = (serviceId: string | null) => {
+    setFilterService(serviceId);
+    setPage(1);
+    syncBrowserUrl({
+      month: selectedMonth,
+      vertical: useVerticalFilter ? filterVertical : null,
+      service: serviceId,
+      attention: needsAttentionOnly,
+    });
+  };
+
+  const handleToggleNeedsAttention = (forceState?: boolean) => {
+    const nextState =
+      typeof forceState === "boolean" ? forceState : !needsAttentionOnly;
+    setNeedsAttentionOnly(nextState);
+    setPage(1);
+    syncBrowserUrl({
+      month: selectedMonth,
+      vertical: useVerticalFilter ? filterVertical : null,
+      service: useVerticalFilter ? filterService : null,
+      attention: nextState,
+    });
+    if (nextState) {
+      scrollToSection("recent-bills");
+    }
+  };
+
+  const handleClearBillFilters = () => {
+    setUseVerticalFilter(false);
+    setFilterService(null);
+    setNeedsAttentionOnly(false);
+    setSortBy("order_date");
+    setPage(1);
+    syncBrowserUrl({
+      month: selectedMonth,
+      vertical: null,
+      service: null,
+      attention: false,
+    });
+  };
+
+  const handleSelectInsight = (insight: OverviewInsightItem) => {
+    if (insight.filterNeedsAttention) {
+      setUseVerticalFilter(false);
+      setFilterService(null);
+      setNeedsAttentionOnly(true);
+      setPage(1);
+      syncBrowserUrl({
+        month: selectedMonth,
+        vertical: null,
+        service: null,
+        attention: true,
+      });
+      scrollToSection("recent-bills");
+      return;
+    }
+
+    if (insight.filterVertical) {
+      if (isRouteReady(VERTICAL_META[insight.filterVertical].href)) {
+        router.push(VERTICAL_META[insight.filterVertical].href);
+        return;
+      }
+      setNeedsAttentionOnly(false);
+      setUseVerticalFilter(true);
+      setFilterVertical(insight.filterVertical);
+      setFilterService(null);
+      setPage(1);
+      syncBrowserUrl({
+        month: selectedMonth,
+        vertical: insight.filterVertical,
+        service: null,
+        attention: false,
+      });
+      scrollToSection("recent-bills");
+      return;
+    }
+
+    if (insight.sortByAmount) {
+      setSortBy("total_paid");
+      setPage(1);
+      scrollToSection("recent-bills");
+      return;
+    }
+
+    scrollToSection("recent-bills");
   };
 
   const handlePdfUpload = async (
@@ -201,126 +502,311 @@ export default function HomePage() {
     }
   };
 
-  const storedBillsCount = systemStatus?.database_collections.bills;
+  const periodDisplayTitle = monthBounds ? monthBounds.label : "All Time";
+  const spendTrend = computeMoMTrend(
+    overview?.total_spend,
+    prevOverview?.total_spend,
+    prevMonthShort
+  );
+  const feeTrend = computeMoMTrend(
+    overview?.total_hidden_fees,
+    prevOverview?.total_hidden_fees,
+    prevMonthShort
+  );
+  const ordersTrend = computeMoMTrend(
+    overview?.bill_count,
+    prevOverview?.bill_count,
+    prevMonthShort
+  );
+  const avgTrend = computeMoMTrend(
+    overview?.avg_order_value,
+    prevOverview?.avg_order_value,
+    prevMonthShort
+  );
+
+  const feePctOfSpend =
+    overview && overview.total_spend > 0
+      ? ((overview.total_hidden_fees / overview.total_spend) * 100).toFixed(1)
+      : "0.0";
+
+  const hasActiveOrderFilter =
+    useVerticalFilter || needsAttentionOnly || sortBy !== "order_date";
+  const showGmailPrompt =
+    !isAuthLoading &&
+    (!authStatus?.connected ||
+      authStatus?.needs_reauth ||
+      (overview?.bill_count === 0 && !isOverviewLoading));
+
+  const timelinePoints = monthBounds
+    ? (dailyTimeline?.points ?? [])
+    : (monthlyTimeline?.points ?? []);
+  const isTimelineLoading = monthBounds
+    ? isDailyTimelineLoading
+    : isMonthlyTimelineLoading;
 
   return (
     <AppShell
       title="Overview"
-      subtitle="Live system health, Gmail OAuth connection, recent bills, and platform feature status"
+      subtitle={`Spending intelligence · ${periodDisplayTitle}`}
     >
       <div className="space-y-6">
-        {/* Top Live Status KPI Strip */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <KPICard
-            label="Backend & MongoDB"
-            value={
-              healthError
-                ? "Offline"
-                : (health?.db ?? "disconnected").replace(/^\w/, (c) =>
-                    c.toUpperCase()
-                  )
-            }
-            subtitle={`${health ? `v${health.version} · ` : ""}${
-              storedBillsCount !== null && storedBillsCount !== undefined
-                ? `${storedBillsCount} bills stored`
-                : API_BASE_URL
-            }`}
-            icon={<Database className="h-4 w-4" />}
-            isLoading={isHealthLoading}
-          />
+        {/* Sync URL query params without blocking static shell */}
+        <Suspense fallback={null}>
+          <UrlOverviewSync onApplyUrlState={handleApplyUrlState} />
+        </Suspense>
 
-          <KPICard
-            label="Gmail Source"
-            value={
-              authStatus?.connected
-                ? "Connected"
-                : authStatus?.needs_reauth
-                  ? "Reconnect"
-                  : authStatus?.configured === false
-                    ? "Setup Needed"
-                    : "Disconnected"
-            }
-            subtitle={authStatus?.email ?? "Authorize Gmail to sync receipts"}
-            icon={<Mail className="h-4 w-4" />}
-            isLoading={isAuthLoading}
-            href="/settings"
-          />
+        {/* Overview Toolbar: Period heading, MonthPicker, Detail Coverage pill, Upload PDF */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
+              Overview · {periodDisplayTitle}
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {overview
+                ? `${overview.bill_count} ${
+                    overview.bill_count === 1 ? "order" : "orders"
+                  } captured${
+                    authStatus?.last_synced
+                      ? ` · Gmail synced ${formatRelativeTime(authStatus.last_synced)}`
+                      : ""
+                  }`
+                : "Dissect every rupee spent across food, rides, quick commerce, and events"}
+            </p>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <MonthPicker
+              selectedMonth={selectedMonth}
+              onSelectMonth={handleSelectMonth}
+              availableMonths={monthlyTimeline?.points}
+              disabled={isMonthlyTimelineLoading && !monthlyTimeline}
+            />
+
+            <DetailCoverageBadge
+              coverage={overview?.detail_coverage}
+              isLoading={isOverviewLoading}
+              active={needsAttentionOnly}
+              onClick={() => handleToggleNeedsAttention()}
+            />
+
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              className="hidden"
+              onChange={(e) => void handlePdfUpload(e)}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isUploadingPdf}
+              onClick={() => pdfInputRef.current?.click()}
+              className="h-8 gap-1.5"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{isUploadingPdf ? "Uploading…" : "Upload PDF"}</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Backend / DB outage banner */}
+        {(healthError || (health && health.db !== "connected") || overviewError) && (
+          <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/80 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+              <div>
+                <p className="font-medium">
+                  {healthError
+                    ? "FastAPI backend is unreachable"
+                    : "MongoDB connection is currently degraded"}
+                </p>
+                <p className="mt-0.5 text-xs opacity-90">
+                  {overviewError
+                    ? getApiErrorMessage(
+                        overviewError,
+                        "Start MongoDB and FastAPI to view live spending analytics."
+                      )
+                    : "Start your MongoDB service and FastAPI backend, then retry."}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void mutateHealth();
+                void mutateGlobal(isBillsCacheKey);
+              }}
+            >
+              Retry Connection
+            </Button>
+          </div>
+        )}
+
+        {/* Primary Spending KPI Row */}
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
           <KPICard
-            label="Services & Parsers"
-            value={
-              systemStatus
-                ? `${systemStatus.summary.services_active_wave}/${systemStatus.summary.services_total} Active`
-                : "—"
-            }
+            label="Total spend"
+            value={formatINR(overview?.total_spend ?? 0)}
+            trend={spendTrend.trend}
+            trendDirection={spendTrend.direction}
             subtitle={
-              systemStatus
-                ? `${systemStatus.summary.services_parsers_ready} parsers ready · ${systemStatus.summary.services_coming_soon} Wave 2 soon`
-                : "Backend status unavailable"
+              overview && overview.total_discounts > 0
+                ? `${formatINR(overview.total_discounts)} discounts saved`
+                : periodDisplayTitle
             }
-            icon={<Server className="h-4 w-4" />}
-            isLoading={isStatusLoading}
-            href="/status"
+            icon={<IndianRupee className="h-4 w-4" />}
+            isLoading={isOverviewLoading}
+            onClick={() => scrollToSection("spend-by-vertical")}
           />
 
           <KPICard
-            label="Platform Features"
-            value={
-              systemStatus
-                ? `${systemStatus.summary.features_live}/${systemStatus.summary.features_total} Live`
-                : "—"
-            }
+            label="Fees & extras"
+            value={formatINR(overview?.total_hidden_fees ?? 0)}
+            valueClassName="text-amber-700 dark:text-amber-400"
+            trend={feeTrend.trend}
+            trendDirection={feeTrend.direction}
             subtitle={
-              systemStatus
-                ? `${systemStatus.summary.features_partial} in progress · ${systemStatus.summary.features_planned} planned`
-                : "Backend status unavailable"
+              overview
+                ? `${feePctOfSpend}% of spend · ${formatINR(overview.total_taxes)} taxes`
+                : "Delivery, platform, surge & more"
             }
-            icon={<Activity className="h-4 w-4" />}
-            isLoading={isStatusLoading}
-            href="/status"
+            icon={<Percent className="h-4 w-4" />}
+            isLoading={isOverviewLoading}
+            href={isRouteReady("/hidden-costs") ? "/hidden-costs" : undefined}
+            onClick={
+              isRouteReady("/hidden-costs")
+                ? undefined
+                : () => scrollToSection("insights-panel")
+            }
+          />
+
+          <KPICard
+            label="Orders"
+            value={overview?.bill_count ?? 0}
+            trend={ordersTrend.trend}
+            trendDirection={ordersTrend.direction}
+            subtitle={
+              overview
+                ? `${overview.by_vertical.length} verticals · ${overview.detail_coverage.full_count} full`
+                : "Captured receipts"
+            }
+            icon={<ShoppingBag className="h-4 w-4" />}
+            isLoading={isOverviewLoading}
+            onClick={() => {
+              handleClearBillFilters();
+              scrollToSection("recent-bills");
+            }}
+          />
+
+          <KPICard
+            label="Avg per order"
+            value={formatINR(overview?.avg_order_value ?? 0)}
+            trend={avgTrend.trend}
+            trendDirection={avgTrend.direction}
+            subtitle={
+              overview && overview.total_tips > 0
+                ? `Incl. ${formatINR(overview.total_tips)} in tips`
+                : "Average ticket value"
+            }
+            icon={<Calculator className="h-4 w-4" />}
+            isLoading={isOverviewLoading}
+            onClick={() => {
+              setSortBy("total_paid");
+              setPage(1);
+              scrollToSection("recent-bills");
+            }}
           />
         </div>
 
-        {/* Gmail OAuth Connection Card */}
-        <GmailConnectionCard compact />
+        {/* Contextual Gmail Onboarding / First-Sync Prompt */}
+        {showGmailPrompt && <GmailConnectionCard compact />}
 
-        {/* Sync Sidebar URL filter params without blocking static shell */}
-        <Suspense fallback={null}>
-          <UrlBillFilterSync onSelectUrlFilter={handleSelectUrlFilter} />
-        </Suspense>
+        {/* Spend by Vertical Horizontal Stacked Bar */}
+        <SpendByVerticalBar
+          buckets={overview?.by_vertical}
+          totalSpend={overview?.total_spend ?? 0}
+          selectedVertical={useVerticalFilter ? filterVertical : null}
+          onSelectVertical={handleSelectVerticalFilter}
+          isLoading={isOverviewLoading}
+        />
 
-        {/* Recent Captured Bills Preview (BillCard + OrderDetailDrawer + ServiceSubsectionBar) */}
+        {/* Insights & Spend Timeline Strip */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <InsightsPanel
+            overview={overview}
+            feeStats={feeStats}
+            isLoading={isOverviewLoading || isFeeStatsLoading}
+            onSelectInsight={handleSelectInsight}
+          />
+
+          <SpendTimelineCard
+            points={timelinePoints}
+            granularity={monthBounds ? "day" : "month"}
+            isLoading={isTimelineLoading}
+            onSelectMonth={monthBounds ? undefined : handleSelectMonth}
+          />
+        </div>
+
+        {/* Recent Orders List (Last 10 orders as BillCard + OrderDetailDrawer) */}
         <Card id="recent-bills">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <CardTitle className="flex items-center gap-2">
+              <CardTitle className="flex items-center gap-2 text-base font-semibold">
                 <Receipt className="h-4 w-4 text-muted-foreground" />
-                <span>Recent Captured Bills</span>
+                <span>Recent orders</span>
+                {billsData && (
+                  <Badge
+                    variant="secondary"
+                    className="h-5 px-2 text-[11px] font-medium tabular-nums"
+                  >
+                    {billsData.total}
+                  </Badge>
+                )}
               </CardTitle>
               <CardDescription>
-                Live receipts synced from Gmail (including Blinkit invoice links
-                &amp; PDFs) or uploaded directly — click any order to inspect
-                its full breakdown.
+                Click any order to inspect itemized breakdowns, PDFs, fees, and
+                ratings
               </CardDescription>
             </div>
+
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={pdfInputRef}
-                type="file"
-                accept="application/pdf,.pdf"
-                className="hidden"
-                onChange={(e) => void handlePdfUpload(e)}
-              />
+              <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={sortBy === "order_date" ? "secondary" : "ghost"}
+                  onClick={() => {
+                    setSortBy("order_date");
+                    setPage(1);
+                  }}
+                >
+                  Latest
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={sortBy === "total_paid" ? "secondary" : "ghost"}
+                  onClick={() => {
+                    setSortBy("total_paid");
+                    setPage(1);
+                  }}
+                >
+                  Highest ₹
+                </Button>
+              </div>
+
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                disabled={isUploadingPdf}
-                onClick={() => pdfInputRef.current?.click()}
-                className="gap-1.5"
+                size="xs"
+                variant={needsAttentionOnly ? "default" : "outline"}
+                onClick={() => handleToggleNeedsAttention()}
+                className="gap-1"
               >
-                <Upload className="h-3.5 w-3.5" />
-                <span>{isUploadingPdf ? "Uploading…" : "Upload PDF"}</span>
+                <Filter className="h-3 w-3" />
+                <span>Needs attention</span>
               </Button>
             </div>
           </CardHeader>
@@ -328,52 +814,77 @@ export default function HomePage() {
           <Separator />
 
           <CardContent className="space-y-4 pt-4">
-            {/* Interactive Vertical & Service Subsection Filter Preview */}
+            {/* Vertical & Service Subsection Filter Bar */}
             <div className="flex flex-col gap-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={!useVerticalFilter ? "default" : "outline"}
-                  onClick={() => {
-                    setUseVerticalFilter(false);
-                    setFilterService(null);
-                    setPage(1);
-                  }}
-                >
-                  All Recent
-                </Button>
-                {SUBSECTION_VERTICALS.map((v) => {
-                  const isActive =
-                    useVerticalFilter && filterVertical === v.id;
-                  return (
-                    <Button
-                      key={v.id}
-                      type="button"
-                      size="xs"
-                      variant={isActive ? "default" : "outline"}
-                      onClick={() => {
-                        setUseVerticalFilter(true);
-                        setFilterVertical(v.id);
-                        setFilterService(null);
-                        setPage(1);
-                      }}
-                    >
-                      {v.label}
-                    </Button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={!useVerticalFilter ? "default" : "outline"}
+                    onClick={() => handleSelectVerticalFilter(null)}
+                  >
+                    All Verticals
+                  </Button>
+                  {SUBSECTION_VERTICALS.map((v) => {
+                    const isActive =
+                      useVerticalFilter && filterVertical === v.id;
+                    return (
+                      <Button
+                        key={v.id}
+                        type="button"
+                        size="xs"
+                        variant={isActive ? "default" : "outline"}
+                        onClick={() =>
+                          handleSelectVerticalFilter(isActive ? null : v.id)
+                        }
+                      >
+                        {v.label}
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                {hasActiveOrderFilter && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={handleClearBillFilters}
+                    className="gap-1 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>Clear filters</span>
+                  </Button>
+                )}
               </div>
 
               {useVerticalFilter && (
                 <ServiceSubsectionBar
                   vertical={filterVertical}
                   activeService={filterService ?? undefined}
-                  onSelectService={(svc) => {
-                    setFilterService(svc);
-                    setPage(1);
-                  }}
+                  onSelectService={handleSelectServiceFilter}
                 />
+              )}
+
+              {needsAttentionOnly && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+                  <span>
+                    Showing orders needing breakdown review (
+                    <strong>Totals only</strong> or <strong>Needs check</strong>
+                    ). Click an order to inspect or upload a PDF invoice.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => handleToggleNeedsAttention(false)}
+                    className="h-6 gap-1 px-2 text-amber-900 hover:bg-amber-100 dark:text-amber-200 dark:hover:bg-amber-900/50"
+                  >
+                    <span>Show all</span>
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -392,41 +903,61 @@ export default function HomePage() {
             )}
 
             {isBillsLoading ? (
-              <BillListSkeleton count={3} />
+              <BillListSkeleton count={4} />
             ) : billsError ? (
               <p className="text-sm text-destructive">
                 {getApiErrorMessage(
                   billsError,
-                  "Unable to load captured bills from backend."
+                  "Unable to load captured orders from backend."
                 )}
               </p>
             ) : !billsData || billsData.items.length === 0 ? (
               <EmptyState
-                title="No bills captured yet"
+                title={
+                  needsAttentionOnly
+                    ? "All captured orders have full breakdowns"
+                    : monthBounds || useVerticalFilter
+                      ? "No orders match this filter"
+                      : "No orders captured yet"
+                }
                 description={
-                  useVerticalFilter
-                    ? "No synced bills match this vertical or service filter yet. Try syncing Gmail or uploading a PDF invoice."
-                    : "Connect Gmail and click Sync Now (or upload a PDF invoice) to see itemized orders, hidden fees, and breakdowns here."
+                  needsAttentionOnly
+                    ? "Great — there are no totals-only or flagged orders needing review in this timeframe."
+                    : monthBounds || useVerticalFilter
+                      ? "Try switching back to All Time or clearing the vertical/service filter."
+                      : "Connect Gmail in Settings and run a sync (or upload a PDF invoice) to populate your Overview dashboard."
                 }
                 actionLabel={
-                  authStatus?.connected ? "Upload PDF Invoice" : "Connect Gmail"
+                  hasActiveOrderFilter
+                    ? "Clear Filters"
+                    : monthBounds
+                      ? "View All Time"
+                      : authStatus?.connected
+                        ? "Upload PDF Invoice"
+                        : "Connect Gmail"
                 }
-                actionHref={authStatus?.connected ? undefined : "/settings"}
+                actionHref={
+                  hasActiveOrderFilter || monthBounds
+                    ? undefined
+                    : authStatus?.connected
+                      ? undefined
+                      : "/settings"
+                }
                 onAction={
-                  authStatus?.connected
-                    ? () => pdfInputRef.current?.click()
-                    : undefined
+                  hasActiveOrderFilter
+                    ? handleClearBillFilters
+                    : monthBounds
+                      ? () => handleSelectMonth("all")
+                      : authStatus?.connected
+                        ? () => pdfInputRef.current?.click()
+                        : undefined
                 }
                 secondaryActionLabel={
-                  useVerticalFilter ? "Show All Recent" : undefined
+                  hasActiveOrderFilter && monthBounds ? "View All Time" : undefined
                 }
                 onSecondaryAction={
-                  useVerticalFilter
-                    ? () => {
-                        setUseVerticalFilter(false);
-                        setFilterService(null);
-                        setPage(1);
-                      }
+                  hasActiveOrderFilter && monthBounds
+                    ? () => handleSelectMonth("all")
                     : undefined
                 }
               />
@@ -443,6 +974,7 @@ export default function HomePage() {
                     }}
                   />
                 ))}
+
                 {(() => {
                   const totalPages = Math.max(
                     1,
@@ -458,12 +990,13 @@ export default function HomePage() {
                     <div className="flex flex-col gap-2.5 border-t border-border/70 pt-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span>
-                          Showing {startIdx}–{endIdx} of {billsData.total} bills
+                          Showing {startIdx}–{endIdx} of {billsData.total}{" "}
+                          orders
                         </span>
                         <span className="text-muted-foreground/40">·</span>
                         <span>
                           Page total:{" "}
-                          <strong className="font-semibold text-foreground tabular-nums">
+                          <strong className="font-semibold tabular-nums text-foreground">
                             {formatINR(
                               billsData.items.reduce(
                                 (acc, b) => acc + b.total_paid,
@@ -537,204 +1070,16 @@ export default function HomePage() {
           </CardContent>
         </Card>
 
-        {/* Live Verticals Status (from GET /api/status) */}
-        <Card>
-          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Layers className="h-4 w-4 text-muted-foreground" />
-                <span>Live Verticals &amp; Coverage Status</span>
-              </CardTitle>
-              <CardDescription>
-                Real-time status, provider readiness, and MongoDB bill totals
-                fetched from{" "}
-                <code className="font-mono text-xs">GET /api/status</code>
-              </CardDescription>
-            </div>
-            <Button asChild variant="outline" size="sm" className="gap-1.5">
-              <Link href="/status">
-                <span>Full System Status</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
-            </Button>
-          </CardHeader>
-          <Separator />
-          <CardContent className="space-y-4 pt-4">
-            {statusError ? (
-              <p className="text-sm text-destructive">
-                Could not load live verticals status from backend.
-              </p>
-            ) : (
-              <>
-                <LiveVerticalsGrid
-                  verticals={systemStatus?.verticals}
-                  isLoading={isStatusLoading}
-                  compact
-                />
-                {systemStatus && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground">
-                    <span>Live bill detail coverage:</span>
-                    {systemStatus.detail_levels.map((level) => {
-                      const meta = DETAIL_LEVEL_META[level.id];
-                      return (
-                        <Badge
-                          key={level.id}
-                          variant="outline"
-                          className={meta?.className}
-                        >
-                          {level.label}:{" "}
-                          {level.bill_count === null ? "—" : level.bill_count}
-                        </Badge>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Live Services & Platform Features Snapshot */}
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-          <Card className="min-w-0">
-            <CardHeader className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <CardTitle>Services Rollout &amp; Parsers</CardTitle>
-                <CardDescription>
-                  Live service catalog and parser availability
-                </CardDescription>
-              </div>
-              <Button asChild variant="ghost" size="sm" className="shrink-0">
-                <Link href="/status">Inspect →</Link>
-              </Button>
-            </CardHeader>
-            <Separator />
-            <CardContent className="pt-4">
-              <LiveServicesGrid
-                services={systemStatus?.services}
-                isLoading={isStatusLoading}
-                compact
-              />
-            </CardContent>
-          </Card>
-
-          <Card className="min-w-0">
-            <CardHeader className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <CardTitle>Features &amp; Capabilities</CardTitle>
-                <CardDescription>
-                  Live route &amp; module status across the full roadmap
-                </CardDescription>
-              </div>
-              <Button asChild variant="ghost" size="sm" className="shrink-0">
-                <Link href="/status">View All →</Link>
-              </Button>
-            </CardHeader>
-            <Separator />
-            <CardContent className="pt-4">
-              {isStatusLoading ? (
-                <div className="space-y-2.5">
-                  {Array.from({ length: 6 }).map((_, idx) => (
-                    <Skeleton key={idx} className="h-10 w-full rounded-lg" />
-                  ))}
-                </div>
-              ) : systemStatus ? (
-                <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
-                  {systemStatus.features.map((feat) => (
-                    <div
-                      key={feat.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-foreground">
-                          {feat.name}
-                        </p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {feat.target_pr} · {feat.summary}
-                        </p>
-                      </div>
-                      <FeatureStatusBadge status={feat.status} />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  Feature status unavailable.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Backend Health Verification Card */}
-        <Card>
-          <CardHeader className="flex flex-row items-start justify-between gap-4">
-            <div>
-              <CardTitle>System Health Check</CardTitle>
-              <CardDescription>
-                Live check against{" "}
-                <code className="font-mono text-xs">GET /api/health</code> and{" "}
-                <code className="font-mono text-xs">GET /api/status</code>
-              </CardDescription>
-            </div>
-            <Button
-              size="sm"
-              onClick={handleRefreshAll}
-              disabled={isValidating || isStatusValidating}
-            >
-              {isValidating || isStatusValidating ? "Checking…" : "Re-check All"}
-            </Button>
-          </CardHeader>
-          <Separator />
-          <CardContent className="pt-4">
-            {isHealthLoading ? (
-              <div className="space-y-2">
-                <Skeleton className="h-5 w-64" />
-                <Skeleton className="h-4 w-48" />
-              </div>
-            ) : healthError ? (
-              <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50/70 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
-                <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
-                <div>
-                  <p className="font-medium">Could not reach FastAPI backend</p>
-                  <p className="mt-1 text-xs opacity-90">
-                    Start the backend with{" "}
-                    <code className="font-mono">
-                      uvicorn app.main:app --reload
-                    </code>{" "}
-                    on {API_BASE_URL} and click Re-check All.
-                  </p>
-                </div>
-              </div>
-            ) : health?.status === "healthy" ? (
-              <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 p-4 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
-                <div>
-                  <p className="font-medium">
-                    Backend healthy and MongoDB connected
-                  </p>
-                  <p className="mt-1 text-xs opacity-90">
-                    FastAPI v{health.version} is serving requests and Beanie ODM
-                    initialized cleanly.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-                <div>
-                  <p className="font-medium">
-                    FastAPI is running, but MongoDB is disconnected
-                  </p>
-                  <p className="mt-1 text-xs opacity-90">
-                    Start your MongoDB service and click Re-check All — the
-                    backend will reconnect automatically.
-                  </p>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        {/* Live Platform Status Strip (from GET /api/status, linking to /status) */}
+        <LiveSystemPulse
+          health={health}
+          authStatus={authStatus}
+          systemStatus={systemStatus}
+          isHealthLoading={isHealthLoading}
+          isAuthLoading={isAuthLoading}
+          isStatusLoading={isStatusLoading}
+          healthError={healthError}
+        />
       </div>
 
       <OrderDetailDrawer

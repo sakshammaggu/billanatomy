@@ -88,3 +88,65 @@ export function formatRelativeTime(value: string | Date): string {
   }
   return formatDistanceToNow(date, { addSuffix: true });
 }
+
+const MONTH_KEY_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+export function isValidMonthKey(monthKey: string | null | undefined): monthKey is string {
+  return Boolean(monthKey && MONTH_KEY_RE.test(monthKey));
+}
+
+export function getCurrentMonthKey(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+export function getLocalTimezoneOffsetMinutes(): number {
+  return -new Date().getTimezoneOffset();
+}
+
+export function shiftMonthKey(monthKey: string, delta: number): string {
+  const match = MONTH_KEY_RE.exec(monthKey);
+  if (!match) {
+    return getCurrentMonthKey();
+  }
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const shifted = new Date(year, monthIdx + delta, 1);
+  return `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function formatMonthLabel(
+  monthKey: string,
+  variant: "long" | "short" = "long"
+): string {
+  const match = MONTH_KEY_RE.exec(monthKey);
+  if (!match) {
+    return monthKey;
+  }
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+  return format(date, variant === "short" ? "MMM yyyy" : "MMMM yyyy");
+}
+
+export function getMonthDateBounds(monthKey: string): {
+  dateFrom: string;
+  dateTo: string;
+  label: string;
+  shortLabel: string;
+} | null {
+  const match = MONTH_KEY_RE.exec(monthKey);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const start = new Date(year, monthIdx, 1, 0, 0, 0, 0);
+  const end = new Date(year, monthIdx + 1, 0, 23, 59, 59, 999);
+  return {
+    dateFrom: start.toISOString(),
+    dateTo: end.toISOString(),
+    label: format(start, "MMMM yyyy"),
+    shortLabel: format(start, "MMM yyyy"),
+  };
+}

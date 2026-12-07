@@ -9,6 +9,7 @@ import type {
   BillFiltersParams,
   BillListResponse,
   BillUpdatePayload,
+  FeeStatsResponse,
   GoogleAuthUrlResponse,
   HealthStatus,
   PDFUploadResponse,
@@ -17,6 +18,7 @@ import type {
   SyncTriggerRequest,
   SyncTriggerResponse,
   SystemStatusResponse,
+  TimelineStatsResponse,
 } from "@/types";
 
 export const API_BASE_URL =
@@ -246,6 +248,45 @@ export async function fetchOverviewStats(
 ): Promise<AggregationResponse> {
   const response = await apiClient.get<AggregationResponse>(
     "/api/bills/stats/overview",
+    { params }
+  );
+  return response.data;
+}
+
+export interface FeeStatsQueryParams
+  extends Omit<BillFiltersParams, "sort_by" | "sort_desc" | "page" | "limit"> {
+  offender_threshold_pct?: number;
+  offenders_limit?: number;
+  tz_offset_minutes?: number;
+}
+
+/**
+ * Fetch cross-app hidden-fee breakdown, discount reality check, and biggest offenders.
+ */
+export async function fetchFeeStats(
+  params?: FeeStatsQueryParams
+): Promise<FeeStatsResponse> {
+  const response = await apiClient.get<FeeStatsResponse>(
+    "/api/bills/stats/fees",
+    { params }
+  );
+  return response.data;
+}
+
+export interface TimelineStatsQueryParams
+  extends Omit<BillFiltersParams, "sort_by" | "sort_desc" | "page" | "limit"> {
+  granularity?: "day" | "week" | "month";
+  tz_offset_minutes?: number;
+}
+
+/**
+ * Fetch chronological spending and hidden-fee totals grouped by day, week, or month.
+ */
+export async function fetchTimelineStats(
+  params?: TimelineStatsQueryParams
+): Promise<TimelineStatsResponse> {
+  const response = await apiClient.get<TimelineStatsResponse>(
+    "/api/bills/stats/timeline",
     { params }
   );
   return response.data;

@@ -25,6 +25,7 @@ interface KPICardProps {
   href?: string;
   onClick?: () => void;
   className?: string;
+  valueClassName?: string;
 }
 
 export function KPICard({
@@ -39,6 +40,7 @@ export function KPICard({
   href,
   onClick,
   className,
+  valueClassName,
 }: KPICardProps) {
   const isInteractive = Boolean(href || onClick);
 
@@ -79,7 +81,12 @@ export function KPICard({
             <span className="shrink-0 text-muted-foreground">{icon}</span>
           )}
         </CardDescription>
-        <CardTitle className="text-2xl font-bold tracking-tight tabular-nums sm:text-[28px]">
+        <CardTitle
+          className={cn(
+            "text-2xl font-bold tracking-tight tabular-nums sm:text-[28px]",
+            valueClassName
+          )}
+        >
           {isLoading ? <Skeleton className="h-8 w-28" /> : value}
         </CardTitle>
       </CardHeader>

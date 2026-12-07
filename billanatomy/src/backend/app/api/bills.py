@@ -118,7 +118,10 @@ def _build_common_filters_dep(
     ),
     min_amount: float | None = Query(default=None, ge=0.0),
     max_amount: float | None = Query(default=None, ge=0.0),
-    detail_level: DetailLevel | None = Query(default=None),
+    detail_level: list[str] | None = Query(
+        default=None,
+        description="Filter by detail level(s); accepts repeated params or comma-separated values.",
+    ),
     is_reviewed: bool | None = Query(default=None),
     tag: list[str] | None = Query(
         default=None,
@@ -144,6 +147,12 @@ def _build_common_filters_dep(
             else None
         )
         services = _split_csv_query(service)
+        raw_detail_levels = _split_csv_query(detail_level)
+        parsed_detail_levels = (
+            [DetailLevel(item.lower()) for item in raw_detail_levels]
+            if raw_detail_levels
+            else None
+        )
         tags = _split_csv_query(tag)
 
         return BillFilters(
@@ -154,7 +163,16 @@ def _build_common_filters_dep(
             merchant=merchant,
             min_amount=min_amount,
             max_amount=max_amount,
-            detail_level=detail_level,
+            detail_level=(
+                parsed_detail_levels[0]
+                if parsed_detail_levels and len(parsed_detail_levels) == 1
+                else None
+            ),
+            detail_levels=(
+                parsed_detail_levels
+                if parsed_detail_levels and len(parsed_detail_levels) > 1
+                else None
+            ),
             is_reviewed=is_reviewed,
             tag=tags[0] if tags and len(tags) == 1 else None,
             tags=tags if tags and len(tags) > 1 else None,
