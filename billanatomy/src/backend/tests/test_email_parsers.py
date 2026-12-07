@@ -733,3 +733,68 @@ async def test_uber_wait_time_with_suggested_fare_trip_details_vehicles_and_metr
     assert metro_bill.merchant_name == "Uber Metro"
     assert metro_bill.order_ref == "39f04609-ad70-40a7-bb83-3189e7550c27"
     assert metro_bill.detail_level == DetailLevel.FULL
+
+
+async def test_uber_extracts_times_license_plate_driver_rating_and_map_coords() -> None:
+    """Uber parser captures pickup/drop clock times, license plate, lowercase driver + rating, and static-map coords."""
+    parser = UberEmailParser()
+    html = """
+    <html><body>
+      <p>Nov 30, 2026</p>
+      <p>3:50 PM</p>
+      <table>
+        <tr><td>Total</td><td>₹168.68</td></tr>
+        <tr><td>Suggested fare</td><td>₹165.68</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Cash</td><td>₹168.68</td></tr>
+      </table>
+      <p>Trip details</p>
+      <p>Auto Saver</p>
+      <p>8.37 kilometres, 27 minutes</p>
+      <p>License Plate:</p>
+      <p>KA02AE9053</p>
+      <p>3:52 pm</p>
+      <p>43, Bairasandra Main Rd, Bengaluru 560093</p>
+      <p>4:19 pm</p>
+      <p>Shop No 656, ITPL Main Rd, Bengaluru 560037</p>
+      <img src="https://static-maps.uber.com/map?width=312&height=358&marker=lat%3A12.97915%24lng%3A77.66624%24icon%3Ahttps%3A%2F%2Fd1a3f4spazzrp4.cloudfront.net%2Freceipt-new%2Forigin%402x.png&marker=lat%3A12.95846%24lng%3A77.71572%24icon%3Ahttps%3A%2F%2Fd1a3f4spazzrp4.cloudfront.net%2Freceipt-new%2Fdestination%402x.png" alt="" />
+      <p>You rode with shivakumar</p>
+      <p>4.98</p>
+    </body></html>
+    """
+    bill = await parser.parse(
+        html,
+        "Your Monday afternoon trip with Uber",
+        datetime(2026, 11, 30, 10, 50, tzinfo=timezone.utc),
+    )
+    assert bill is not None
+    assert bill.merchant_name == "Auto Saver"
+    assert bill.detail_level == DetailLevel.FULL
+    assert bill.metadata["pickup_time"] == "3:52 PM"
+    assert bill.metadata["drop_time"] == "4:19 PM"
+    assert bill.metadata["license_plate"] == "KA02AE9053"
+    assert bill.metadata["driver_name"] == "shivakumar"
+    assert bill.metadata["driver_rating"] == 4.98
+    assert bill.metadata["pickup_lat"] == 12.97915
+    assert bill.metadata["pickup_lng"] == 77.66624
+    assert bill.metadata["drop_lat"] == 12.95846
+    assert bill.metadata["drop_lng"] == 77.71572
+    assert bill.metadata["route_map_url"].startswith("https://static-maps.uber.com/map?")
+
+    bike_html = """
+    <html><body>
+      <table><tr><td>Trip Fare</td><td>₹55.00</td></tr><tr><td>Total</td><td>₹55.00</td></tr></table>
+      <p>Trip details</p>
+      <p>Bike</p>
+      <p>3.2 km, 11 mins</p>
+      <p>License Plate: KA05XY1122</p>
+    </body></html>
+    """
+    bike_bill = await parser.parse(
+        bike_html,
+        "Your trip with Uber",
+        datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc),
+    )
+    assert bike_bill is not None
+    assert bike_bill.merchant_name == "Uber Moto"
+    assert bike_bill.metadata["license_plate"] == "KA05XY1122"

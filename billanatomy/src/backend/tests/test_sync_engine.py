@@ -22,6 +22,7 @@ from app.models import (
     DOCUMENT_MODELS,
     Bill,
     BillCharges,
+    BillDiscounts,
     BillItem,
     DetailLevel,
     OAuthCredential,
@@ -1893,3 +1894,86 @@ async def test_sync_bundles_three_district_emails_and_resolves_uber_download_pdf
     assert ubill is not None
     assert ubill.metadata.get("receipt_pdf_url") == direct_uber_pdf_url
     assert ubill.metadata.get("receipt_pdf_requires_auth") is True
+
+
+async def test_reparse_upgrades_legacy_uber_bill_to_v14_and_preserves_pdf_link(
+    sync_client: tuple[httpx.AsyncClient, DatabaseManager],
+    sync_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /api/sync/reparse upgrades legacy v1.1.0 Totals-only Uber bills to v1.4.0 FULL metadata."""
+    client, _ = sync_client
+    await _connect_gmail_in_db(sync_settings)
+    monkeypatch.setattr(sync_engine, "resolve_uber_receipt_pdf", AsyncMock(return_value=None))
+
+    legacy_bill = await Bill(
+        source_service="uber",
+        vertical="rides",
+        merchant_name="Uber Trip",
+        order_date=datetime(2026, 11, 30, 10, 20, tzinfo=timezone.utc),
+        items=[],
+        charges=BillCharges(),
+        discounts=BillDiscounts(),
+        total_paid=168.68,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+        source_email_id="msg-legacy-uber-14",
+        parser_version="1.1.0",
+        metadata={
+            "vehicle_type": "Uber Trip",
+            "distance_km": 8.37,
+            "duration_minutes": 27,
+            "driver_name": "Muniraju",
+            "receipt_pdf_url": "https://riders.uber.com/trips/abc/receipt?contentType=PDF",
+            "receipt_pdf_requires_auth": True,
+        },
+    ).insert()
+
+    uber_html = """
+    <html><body>
+      <p>Nov 30, 2026</p><p>3:50 PM</p>
+      <table>
+        <tr><td>Total</td><td>₹168.68</td></tr>
+        <tr><td>Suggested fare</td><td>₹165.68</td></tr>
+        <tr><td>Insurance</td><td>₹3.00</td></tr>
+        <tr><td>Cash</td><td>₹168.68</td></tr>
+      </table>
+      <p>Trip details</p><p>Auto Saver</p><p>8.37 kilometres, 27 minutes</p>
+      <p>License Plate:</p><p>KA02AE9053</p>
+      <p>3:52 PM</p><p>43, Bairasandra Main Rd, Bengaluru 560093</p>
+      <p>4:19 PM</p><p>Shop No 656, ITPL Main Rd, Bengaluru 560037</p>
+      <img src="https://static-maps.uber.com/map?marker=lat%3A12.97915%24lng%3A77.66624%24icon%3Aorigin%402x.png&marker=lat%3A12.95846%24lng%3A77.71572%24icon%3Adestination%402x.png" alt="" />
+      <p>You rode with Muniraju</p><p>4.98</p>
+    </body></html>
+    """
+    await ProcessedEmail(
+        gmail_message_id="msg-legacy-uber-14",
+        sender="Uber Receipts <noreply@uber.com>",
+        subject="Your Monday afternoon trip with Uber",
+        received_at=datetime(2026, 11, 30, 10, 50, tzinfo=timezone.utc),
+        status=ProcessedEmailStatus.PROCESSED,
+        service_detected="uber",
+        bill_id=str(legacy_bill.id),
+        raw_html=uber_html,
+    ).insert()
+
+    reparse_resp = await client.post(
+        "/api/sync/reparse",
+        json={"service": "uber", "upgrade_incomplete": True},
+    )
+    assert reparse_resp.status_code == 200
+    assert reparse_resp.json()["bills_upgraded"] == 1
+
+    upgraded = await Bill.get(legacy_bill.id)
+    assert upgraded is not None
+    assert upgraded.merchant_name == "Auto Saver"
+    assert upgraded.detail_level == DetailLevel.FULL
+    assert upgraded.parser_version == "1.4.0"
+    assert upgraded.charges.other_charges == 3.0
+    assert upgraded.metadata["pickup_time"] == "3:52 PM"
+    assert upgraded.metadata["drop_time"] == "4:19 PM"
+    assert upgraded.metadata["license_plate"] == "KA02AE9053"
+    assert upgraded.metadata["driver_rating"] == 4.98
+    assert upgraded.metadata["pickup_lat"] == 12.97915
+    assert upgraded.metadata["drop_lat"] == 12.95846
+    assert upgraded.metadata["receipt_pdf_url"] == "https://riders.uber.com/trips/abc/receipt?contentType=PDF"

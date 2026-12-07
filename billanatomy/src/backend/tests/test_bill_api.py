@@ -857,7 +857,15 @@ async def test_rides_stats_subsection_scoping_hourly_ist_and_ride_filters(
             "drop": "Kempegowda International Airport",
             "distance_km": 42.0,
             "duration_minutes": 65,
+            "license_plate": "KA02AE9053",
+            "pickup_time": "10:00 AM",
+            "drop_time": "11:05 AM",
             "driver_name": "Suresh",
+            "driver_rating": 4.95,
+            "pickup_lat": 12.9352,
+            "pickup_lng": 77.6245,
+            "drop_lat": 13.1986,
+            "drop_lng": 77.7066,
         },
     ).insert()
     await Bill(
@@ -971,3 +979,22 @@ async def test_rides_stats_subsection_scoping_hourly_ist_and_ride_filters(
     ).json()
     assert by_driver["total"] == 1
     assert by_driver["items"][0]["order_ref"] == "UBR-204"
+
+    # License plate search & compact ride metadata on BillSummary + FrequentRouteStat coords
+    by_plate = (
+        await client.get("/api/bills?vertical=rides&search=KA02AE9053")
+    ).json()
+    assert by_plate["total"] == 1
+    ubr203_summary = by_plate["items"][0]
+    assert ubr203_summary["order_ref"] == "UBR-203"
+    assert ubr203_summary["metadata"]["license_plate"] == "KA02AE9053"
+    assert ubr203_summary["metadata"]["pickup_time"] == "10:00 AM"
+    assert ubr203_summary["metadata"]["drop_time"] == "11:05 AM"
+    assert ubr203_summary["metadata"]["driver_rating"] == 4.95
+    assert ubr203_summary["metadata"]["pickup_lat"] == 12.9352
+
+    airport_route = next(
+        r for r in ri["frequent_routes"] if "Airport" in r["drop"]
+    )
+    assert airport_route["pickup_lat"] == 12.9352
+    assert airport_route["drop_lat"] == 13.1986
