@@ -377,6 +377,8 @@ export interface BillSummary {
   hidden_fees_total: number;
   small_cart_fee?: number;
   handling_fee?: number;
+  convenience_fee?: number;
+  taxes?: number;
   total_discount: number;
   items_count: number;
   items_preview?: string[];
@@ -420,6 +422,8 @@ export interface BillFiltersParams {
   drop?: string;
   has_surge?: boolean;
   has_small_cart?: boolean;
+  event_type?: string;
+  venue?: string;
   search?: string;
   sort_by?: "order_date" | "total_paid" | "created_at" | "user_rating";
   sort_desc?: boolean;
@@ -725,8 +729,23 @@ export interface EventTypeStat {
 export interface VenueStat {
   venue: string;
   booking_count: number;
+  ticket_count: number;
   total_spend: number;
   convenience_fees: number;
+}
+
+export interface EventBookingFeeItem {
+  bill_id: string;
+  merchant_name: string;
+  event_type: string;
+  venue?: string | null;
+  order_date: string;
+  order_date_has_time?: boolean;
+  ticket_count: number;
+  total_paid: number;
+  convenience_fee: number;
+  taxes: number;
+  fee_pct: number;
 }
 
 export interface EventsVerticalMetrics {
@@ -735,8 +754,13 @@ export interface EventsVerticalMetrics {
   total_convenience_fees: number;
   avg_convenience_fee: number;
   convenience_fee_pct_of_spend: number;
+  bookings_with_conv_fee_count: number;
+  max_convenience_fee: number;
+  total_fnb_spend: number;
+  bookings_with_fnb_count: number;
   spend_by_type: EventTypeStat[];
   top_venues: VenueStat[];
+  booking_fee_breakdown: EventBookingFeeItem[];
 }
 
 export interface VerticalStatsResponse {

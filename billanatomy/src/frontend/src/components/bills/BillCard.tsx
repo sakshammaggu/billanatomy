@@ -20,9 +20,11 @@ import { Badge } from "@/components/ui/badge";
 import { getServiceMeta, VERTICAL_META } from "@/lib/constants";
 import {
   cn,
+  extractEventMetadata,
   extractRideMetadata,
   formatBillDisplayDate,
   formatDurationMinutes,
+  formatEventTypeLabel,
   formatINR,
 } from "@/lib/utils";
 import type { Bill, BillSummary, Vertical } from "@/types";
@@ -123,6 +125,16 @@ export function BillCard({
   const isNeedsCheck = bill.detail_level === "parsed_needs_check";
   const rideMeta =
     bill.vertical === "rides" ? extractRideMetadata(bill.metadata) : null;
+  const eventMeta =
+    bill.vertical === "events" ? extractEventMetadata(bill.metadata) : null;
+  const eventLineParts = eventMeta
+    ? [
+        eventMeta.venue,
+        eventMeta.screen,
+        eventMeta.seats ? `Seats: ${eventMeta.seats}` : null,
+        eventMeta.eventDate,
+      ].filter((part): part is string => Boolean(part))
+    : [];
   const rideDuration = rideMeta
     ? formatDurationMinutes(rideMeta.durationMinutes)
     : "";
@@ -170,6 +182,14 @@ export function BillCard({
               <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
                 #{bill.order_ref}
               </span>
+            )}
+            {eventMeta?.eventType && (
+              <Badge
+                variant="outline"
+                className="h-4 border-purple-200 bg-purple-50 px-1.5 py-0 text-[10px] font-medium text-purple-800 dark:border-purple-900 dark:bg-purple-950/50 dark:text-purple-300"
+              >
+                {formatEventTypeLabel(eventMeta.eventType)}
+              </Badge>
             )}
           </div>
 
@@ -222,11 +242,20 @@ export function BillCard({
                 </span>
               </>
             )}
-            {itemsCount > 0 && !rideMeta && (
+            {itemsCount > 0 && !rideMeta && !eventMeta && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>
                   {itemsCount} {itemsCount === 1 ? "item" : "items"}
+                </span>
+              </>
+            )}
+            {eventMeta?.ticketCount && eventMeta.ticketCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {eventMeta.ticketCount}{" "}
+                  {eventMeta.ticketCount === 1 ? "ticket" : "tickets"}
                 </span>
               </>
             )}
@@ -283,7 +312,13 @@ export function BillCard({
             </div>
           )}
 
-          {!rideMeta && isTotalsOnly && (
+          {eventLineParts.length > 0 && (
+            <p className="truncate text-[11px] text-muted-foreground">
+              {eventLineParts.join(" · ")}
+            </p>
+          )}
+
+          {!rideMeta && !eventMeta && isTotalsOnly && (
             <p className="truncate text-[11px] text-amber-800/90 dark:text-amber-300/90">
               No itemized basket or fee split · Upload PDF invoice or re-sync for full breakdown
             </p>
@@ -296,6 +331,7 @@ export function BillCard({
           )}
 
           {!rideMeta &&
+            !eventMeta &&
             !isTotalsOnly &&
             !isNeedsCheck &&
             itemsPreview.length > 0 && (
