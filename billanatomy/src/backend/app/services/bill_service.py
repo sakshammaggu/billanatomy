@@ -67,6 +67,10 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
         query["charges.surge_fee"] = {"$gt": 0.0}
     elif filters.has_surge is False:
         query["charges.surge_fee"] = {"$lte": 0.0}
+    if filters.has_small_cart is True:
+        query["charges.small_cart_fee"] = {"$gt": 0.0}
+    elif filters.has_small_cart is False:
+        query["charges.small_cart_fee"] = {"$lte": 0.0}
     if filters.min_rating is not None:
         query["user_rating"] = {"$gte": filters.min_rating}
 
