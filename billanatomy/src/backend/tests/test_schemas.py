@@ -139,6 +139,13 @@ async def test_document_schemas_roundtrip_serialization() -> None:
     assert json_payload["charges"]["delivery_fee"] == 35.0
     assert list_dto.items[0].items_count == 1
     assert list_dto.items[0].hidden_fees_total == 45.0
+    assert list_dto.items[0].items_preview == ["Hyderabadi Biryani"]
+    assert list_dto.items[0].small_cart_fee == 0.0
+    assert list_dto.items[0].handling_fee == 0.0
+
+    qc_filter = BillFilters(vertical="quick-commerce", has_small_cart=True)
+    assert qc_filter.vertical == "quick_commerce"
+    assert qc_filter.has_small_cart is True
 
     sync_doc = SyncState(
         id=ObjectId(),
