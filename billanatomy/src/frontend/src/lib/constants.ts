@@ -219,6 +219,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: "quick_commerce",
     section: "primary",
     vertical: "quick_commerce",
+    readyInScaffold: true,
   },
   { label: "Events", href: "/events", icon: "events", section: "primary", vertical: "events" },
   { label: "Travel", href: "/travel", icon: "travel", section: "primary", vertical: "travel" },

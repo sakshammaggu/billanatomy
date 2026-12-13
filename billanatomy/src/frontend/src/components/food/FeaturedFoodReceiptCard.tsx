@@ -207,7 +207,7 @@ export function FeaturedFoodReceiptCard({
               </div>
             ) : (
               <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-                No line items extracted ({bill.detail_level.replace("_", " ")}).
+                No line items extracted ({bill.detail_level.replaceAll("_", " ")}).
                 Upload the Zomato PDF receipt to view individual dishes.
               </div>
             )}

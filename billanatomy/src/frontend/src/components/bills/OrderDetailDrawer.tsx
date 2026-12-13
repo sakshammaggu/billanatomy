@@ -104,6 +104,8 @@ const METADATA_DISPLAY_LABELS: Record<string, string> = {
   district_order_id: "Booking Order ID",
   restaurant_address: "Outlet address",
   invoice_source: "Invoice capture",
+  mrp_savings: "MRP savings",
+  inclusive_tax_breakup: "GST (included in items)",
 };
 
 const RIDE_TIMELINE_META_KEYS = new Set<string>([
@@ -416,8 +418,29 @@ export function OrderDetailDrawer({
           </div>
 
           {data.items.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border bg-muted/20 p-3 text-xs text-muted-foreground">
-              No line items extracted for this bill ({data.detail_level.replace("_", " ")}).
+            <div className="rounded-lg border border-dashed border-amber-300/80 bg-amber-50/35 p-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/20 dark:text-amber-300">
+              {data.vertical === "quick_commerce" &&
+              data.detail_level === "totals_only" ? (
+                invoiceLinkUrl ? (
+                  <>
+                    Summary email captured with an invoice link. Run{" "}
+                    <strong>Full Re-sync</strong> in Settings or upload the
+                    Blinkit PDF invoice to extract itemized groceries and cart
+                    fees.
+                  </>
+                ) : (
+                  <>
+                    Summary-only order (Totals only). Upload the Blinkit PDF
+                    invoice to extract itemized groceries, handling fees, and
+                    small-cart fees.
+                  </>
+                )
+              ) : (
+                <>
+                  No line items extracted for this bill (
+                  {data.detail_level.replaceAll("_", " ")}).
+                </>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-border rounded-xl border border-border bg-card">
@@ -731,7 +754,10 @@ export function OrderDetailDrawer({
                   {METADATA_DISPLAY_LABELS[key]}
                 </span>
                 <span className="text-right font-medium text-foreground">
-                  {String(value)}
+                  {(key === "mrp_savings" || key === "inclusive_tax_breakup") &&
+                  typeof value === "number"
+                    ? formatINR(value, { showDecimals: true })
+                    : String(value)}
                 </span>
               </div>
             ))}

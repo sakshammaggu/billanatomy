@@ -107,6 +107,20 @@ export function BillCard({
   const serviceColor = serviceMeta?.color ?? verticalMeta?.color ?? "#A3A3A3";
   const itemsCount = getItemsCount(bill);
   const hiddenFees = getHiddenFeesTotal(bill);
+  const smallCartFee =
+    "small_cart_fee" in bill && typeof bill.small_cart_fee === "number"
+      ? bill.small_cart_fee
+      : "charges" in bill && bill.charges
+        ? bill.charges.small_cart_fee
+        : 0;
+  const itemsPreview =
+    "items_preview" in bill && Array.isArray(bill.items_preview)
+      ? bill.items_preview
+      : "items" in bill && Array.isArray(bill.items)
+        ? bill.items.slice(0, 3).map((item) => item.name).filter(Boolean)
+        : [];
+  const isTotalsOnly = bill.detail_level === "totals_only";
+  const isNeedsCheck = bill.detail_level === "parsed_needs_check";
   const rideMeta =
     bill.vertical === "rides" ? extractRideMetadata(bill.metadata) : null;
   const rideDuration = rideMeta
@@ -121,7 +135,14 @@ export function BillCard({
     <div className="flex min-w-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
         <div
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-foreground"
+          className={cn(
+            "relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
+            isTotalsOnly
+              ? "border-amber-200 bg-amber-50/80 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+              : isNeedsCheck
+                ? "border-red-200 bg-red-50/80 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                : "border-border bg-muted/40 text-foreground"
+          )}
           aria-hidden="true"
         >
           {renderVerticalIcon(bill.vertical)}
@@ -209,6 +230,25 @@ export function BillCard({
                 </span>
               </>
             )}
+            {isTotalsOnly && itemsCount === 0 && !rideMeta && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-amber-800 dark:text-amber-300">
+                  Summary total only
+                </span>
+              </>
+            )}
+            {smallCartFee > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Badge
+                  variant="outline"
+                  className="h-4 border-amber-200 bg-amber-50 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+                >
+                  Small-cart {formatINR(smallCartFee)}
+                </Badge>
+              </>
+            )}
             {hiddenFees > 0 && (
               <>
                 <span aria-hidden="true">·</span>
@@ -242,6 +282,30 @@ export function BillCard({
               <span className="max-w-[45%] truncate">{rideMeta.drop ?? "Drop"}</span>
             </div>
           )}
+
+          {!rideMeta && isTotalsOnly && (
+            <p className="truncate text-[11px] text-amber-800/90 dark:text-amber-300/90">
+              No itemized basket or fee split · Upload PDF invoice or re-sync for full breakdown
+            </p>
+          )}
+
+          {!rideMeta && isNeedsCheck && (
+            <p className="truncate text-[11px] text-red-700/90 dark:text-red-300/90">
+              Parsed items &amp; charges differ from total paid · Open drawer to verify
+            </p>
+          )}
+
+          {!rideMeta &&
+            !isTotalsOnly &&
+            !isNeedsCheck &&
+            itemsPreview.length > 0 && (
+              <p className="truncate text-[11px] text-muted-foreground">
+                {itemsPreview.join(", ")}
+                {itemsCount > itemsPreview.length
+                  ? ` +${itemsCount - itemsPreview.length} more`
+                  : ""}
+              </p>
+            )}
         </div>
       </div>
 
@@ -260,10 +324,14 @@ export function BillCard({
   );
 
   const cardClasses = cn(
-    "group w-full rounded-xl border bg-card p-3.5 text-left transition-all sm:p-4",
+    "group w-full rounded-xl border p-3.5 text-left transition-all sm:p-4",
     selected
       ? "border-primary/60 bg-accent/30 ring-1 ring-primary/30"
-      : "border-border",
+      : isTotalsOnly
+        ? "border-dashed border-amber-300/90 bg-amber-50/25 dark:border-amber-800/70 dark:bg-amber-950/15"
+        : isNeedsCheck
+          ? "border-red-200/90 bg-red-50/20 dark:border-red-900/70 dark:bg-red-950/15"
+          : "border-border bg-card",
     onSelect &&
       "cursor-pointer hover:border-foreground/20 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
     className
