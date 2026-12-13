@@ -1200,8 +1200,10 @@ def _build_quick_commerce_insights(
 ) -> QuickCommerceVerticalMetrics:
     bill_count = len(docs)
     small_cart_orders = 0
+    small_cart_spend = 0.0
     total_items_qty = 0
     orders_with_items = 0
+    total_mrp_savings = 0.0
 
     bin_acc = [
         {"label": label, "min_amount": lo, "max_amount": hi, "order_count": 0, "total_spend": 0.0}
@@ -1216,6 +1218,13 @@ def _build_quick_commerce_insights(
         fee_map, _hidden, _taxes, _tip = _extract_doc_charges(doc)
         if fee_map.get("small_cart_fee", 0.0) > 0.0:
             small_cart_orders += 1
+            small_cart_spend = round_currency(small_cart_spend + spend)
+
+        meta = doc.get("metadata")
+        metadata = meta if isinstance(meta, dict) else {}
+        mrp_saved = _parse_positive_float(metadata.get("mrp_savings"))
+        if mrp_saved is not None:
+            total_mrp_savings = round_currency(total_mrp_savings + mrp_saved)
 
         items = doc.get("items") or []
         if items:
@@ -1251,6 +1260,7 @@ def _build_quick_commerce_insights(
         weeks = max(1.0, span_seconds / (7.0 * 86400.0))
         orders_per_week = round(bill_count / weeks, 2)
 
+    total_small_cart_fees = summary["fee_totals"].get("small_cart_fee", 0.0)
     return QuickCommerceVerticalMetrics(
         orders_per_week=orders_per_week,
         avg_basket_size=summary["avg_order_value"],
@@ -1261,8 +1271,20 @@ def _build_quick_commerce_insights(
         small_cart_orders_pct=_clamp_pct((small_cart_orders / bill_count) * 100.0)
         if bill_count > 0
         else 0.0,
-        total_small_cart_fees=summary["fee_totals"].get("small_cart_fee", 0.0),
+        total_small_cart_fees=total_small_cart_fees,
+        avg_small_cart_fee=round_currency(total_small_cart_fees / small_cart_orders)
+        if small_cart_orders > 0
+        else 0.0,
+        small_cart_avg_basket=round_currency(small_cart_spend / small_cart_orders)
+        if small_cart_orders > 0
+        else 0.0,
         total_handling_fees=summary["fee_totals"].get("handling_fee", 0.0),
+        total_delivery_fees=summary["fee_totals"].get("delivery_fee", 0.0),
+        total_surge_fees=summary["fee_totals"].get("surge_fee", 0.0),
+        avg_fee_per_order=round_currency(summary["total_hidden_fees"] / bill_count)
+        if bill_count > 0
+        else 0.0,
+        total_mrp_savings=total_mrp_savings,
         most_bought_items=top_items,
         basket_histogram=[BasketHistogramBucket(**b) for b in bin_acc],
     )

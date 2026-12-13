@@ -145,6 +145,10 @@ def _build_common_filters_dep(
         default=None,
         description="Filter bills with non-zero surge fees (`true`) or zero surge fees (`false`).",
     ),
+    has_small_cart: bool | None = Query(
+        default=None,
+        description="Filter orders with non-zero small-cart fees (`true`) or zero small-cart fees (`false`).",
+    ),
     search: str | None = Query(
         default=None,
         description="Case-insensitive search across merchant, order_ref, notes, items, and ride metadata.",
@@ -198,6 +202,7 @@ def _build_common_filters_dep(
             pickup=pickup,
             drop=drop,
             has_surge=has_surge,
+            has_small_cart=has_small_cart,
             search=search,
         )
     except (ValidationError, ValueError) as exc:

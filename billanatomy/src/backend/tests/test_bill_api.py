@@ -998,3 +998,180 @@ async def test_rides_stats_subsection_scoping_hourly_ist_and_ride_filters(
     )
     assert airport_route["pickup_lat"] == 12.9352
     assert airport_route["drop_lat"] == 13.1986
+
+
+async def test_quick_commerce_stats_filters_small_cart_and_summary_fields(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Quick Commerce stats, small-cart fee metrics, histogram, totals-only coverage, and filters work end-to-end."""
+    client, _ = bill_api_client
+
+    # Seed Blinkit bills: 2 full (1 small-cart, 1 high basket), 1 totals-only, 1 small-cart boundary
+    await Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-QC-101",
+        merchant_name="Blinkit - Indiranagar Hub",
+        order_date=datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Amul Gold Milk", quantity=2, unit_price=34.0, line_total=68.0),
+            BillItem(name="Brown Bread", quantity=1, unit_price=45.0, line_total=45.0),
+        ],
+        charges=BillCharges(
+            delivery_fee=25.0,
+            handling_fee=9.0,
+            small_cart_fee=20.0,
+            surge_fee=10.0,
+        ),
+        discounts=BillDiscounts(),
+        total_paid=177.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        metadata={"store_name": "Blinkit - Indiranagar Hub", "mrp_savings": 14.0},
+    ).insert()
+
+    await Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-QC-102",
+        merchant_name="Blinkit - Koramangala Hub",
+        order_date=datetime(2026, 11, 9, 14, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Hass Avocado", quantity=1, unit_price=130.0, line_total=130.0),
+        ],
+        charges=BillCharges(handling_fee=4.0, small_cart_fee=30.0),
+        discounts=BillDiscounts(),
+        total_paid=164.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        metadata={"store_name": "Blinkit - Koramangala Hub"},
+    ).insert()
+
+    await Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-QC-103",
+        merchant_name="Blinkit",
+        order_date=datetime(2026, 11, 16, 18, 0, tzinfo=timezone.utc),
+        items=[],
+        charges=BillCharges(),
+        discounts=BillDiscounts(),
+        total_paid=299.0,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+        metadata={"invoice_source": "email_summary_only"},
+    ).insert()
+
+    await Bill(
+        source_service="blinkit",
+        vertical="quick_commerce",
+        order_ref="BLK-QC-104",
+        merchant_name="Blinkit - Indiranagar Hub",
+        order_date=datetime(2026, 11, 23, 20, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(name="Amul Gold Milk", quantity=4, unit_price=34.0, line_total=136.0),
+            BillItem(name="Olive Oil 1L", quantity=2, unit_price=950.0, line_total=1900.0),
+            BillItem(name="Eggs Pack", quantity=2, unit_price=90.0, line_total=180.0),
+            BillItem(name="Greek Yogurt", quantity=1, unit_price=120.0, line_total=120.0),
+        ],
+        charges=BillCharges(handling_fee=12.0),
+        discounts=BillDiscounts(coupon_code="BLINK50", coupon_discount=50.0),
+        total_paid=2298.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.PDF,
+        metadata={
+            "store_name": "Blinkit - Indiranagar Hub",
+            "mrp_savings": 120.0,
+            "invoice_source": "email_link",
+        },
+    ).insert()
+
+    qc = (await client.get("/api/bills/stats/quick-commerce?service=blinkit")).json()
+    assert qc["vertical"] == "quick_commerce"
+    assert qc["service_scope"] == "blinkit"
+    assert qc["bill_count"] == 4
+    # 177 + 164 + 299 + 2298 = 2938.0
+    assert qc["total_spend"] == 2938.0
+    # Hidden fees: (25+9+20+10) + (4+30) + 0 + 12 = 110.0
+    assert qc["total_hidden_fees"] == 110.0
+    assert qc["detail_coverage"] == {
+        "full_count": 3,
+        "totals_only_count": 1,
+        "needs_check_count": 0,
+        "total_count": 4,
+        "full_coverage_pct": 75.0,
+    }
+
+    qci = qc["quick_commerce_insights"]
+    # 4 orders across 21d 10h = 3.06 weeks -> 4 / 3.0595 = 1.31
+    assert qci["orders_per_week"] == 1.31
+    assert qci["avg_basket_size"] == 734.5
+    # 3 itemized orders with quantities: (2+1) + 1 + (4+2+2+1) = 13 / 3 = 4.33
+    assert qci["avg_items_per_order"] == 4.33
+    assert qci["small_cart_orders_count"] == 2
+    assert qci["small_cart_orders_pct"] == 50.0
+    assert qci["total_small_cart_fees"] == 50.0
+    assert qci["avg_small_cart_fee"] == 25.0
+    # (177 + 164) / 2 = 170.5
+    assert qci["small_cart_avg_basket"] == 170.5
+    assert qci["total_handling_fees"] == 25.0
+    assert qci["total_delivery_fees"] == 25.0
+    assert qci["total_surge_fees"] == 10.0
+    assert qci["avg_fee_per_order"] == 27.5
+    assert qci["total_mrp_savings"] == 134.0
+    assert qci["most_bought_items"][0]["name"] == "Amul Gold Milk"
+    assert qci["most_bought_items"][0]["total_quantity"] == 6
+    assert qci["most_bought_items"][0]["order_count"] == 2
+
+    hist = {b["label"]: (b["order_count"], b["total_spend"]) for b in qci["basket_histogram"]}
+    assert hist == {
+        "₹0–₹199": (2, 341.0),
+        "₹200–₹499": (1, 299.0),
+        "₹500–₹999": (0, 0.0),
+        "₹1,000–₹1,999": (0, 0.0),
+        "₹2,000+": (1, 2298.0),
+    }
+
+    # Small-cart filter on GET /api/bills
+    sc_only = (await client.get("/api/bills?vertical=quick_commerce&has_small_cart=true")).json()
+    assert sc_only["total"] == 2
+    assert {item["order_ref"] for item in sc_only["items"]} == {"BLK-QC-101", "BLK-QC-102"}
+
+    no_sc = (await client.get("/api/bills?vertical=quick_commerce&has_small_cart=false")).json()
+    assert no_sc["total"] == 2
+    assert {item["order_ref"] for item in no_sc["items"]} == {"BLK-QC-103", "BLK-QC-104"}
+
+    # Basket bucket boundary filter + compact BillSummary preview fields
+    low_basket = (
+        await client.get("/api/bills?vertical=quick_commerce&min_amount=0&max_amount=199.99")
+    ).json()
+    assert low_basket["total"] == 2
+    blk101_summary = next(i for i in low_basket["items"] if i["order_ref"] == "BLK-QC-101")
+    assert blk101_summary["small_cart_fee"] == 20.0
+    assert blk101_summary["handling_fee"] == 9.0
+    assert blk101_summary["items_preview"] == ["Amul Gold Milk", "Brown Bread"]
+    assert blk101_summary["metadata"]["mrp_savings"] == 14.0
+
+    # Items preview capped at 3 on BillSummary & empty on totals_only
+    full_bills = (await client.get("/api/bills?vertical=quick_commerce&detail_level=full")).json()
+    blk104_summary = next(i for i in full_bills["items"] if i["order_ref"] == "BLK-QC-104")
+    assert blk104_summary["items_count"] == 4
+    assert blk104_summary["items_preview"] == ["Amul Gold Milk", "Olive Oil 1L", "Eggs Pack"]
+
+    totals_only_bills = (
+        await client.get("/api/bills?vertical=quick_commerce&detail_level=totals_only")
+    ).json()
+    assert totals_only_bills["total"] == 1
+    assert totals_only_bills["items"][0]["order_ref"] == "BLK-QC-103"
+    assert totals_only_bills["items"][0]["items_preview"] == []
+
+    # Empty date window returns clean zeroed QuickCommerceVerticalMetrics
+    empty_qc = (
+        await client.get(
+            "/api/bills/stats/quick-commerce?service=blinkit&date_from=2025-01-01&date_to=2025-01-31"
+        )
+    ).json()
+    assert empty_qc["bill_count"] == 0
+    assert empty_qc["quick_commerce_insights"]["orders_per_week"] == 0.0
+    assert empty_qc["quick_commerce_insights"]["small_cart_orders_count"] == 0
+    assert len(empty_qc["quick_commerce_insights"]["basket_histogram"]) == 5

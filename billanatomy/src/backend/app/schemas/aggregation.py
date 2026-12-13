@@ -343,7 +343,13 @@ class QuickCommerceVerticalMetrics(BaseModel):
     small_cart_orders_count: int = Field(default=0, ge=0)
     small_cart_orders_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     total_small_cart_fees: float = Field(default=0.0, ge=0.0)
+    avg_small_cart_fee: float = Field(default=0.0, ge=0.0)
+    small_cart_avg_basket: float = Field(default=0.0, ge=0.0)
     total_handling_fees: float = Field(default=0.0, ge=0.0)
+    total_delivery_fees: float = Field(default=0.0, ge=0.0)
+    total_surge_fees: float = Field(default=0.0, ge=0.0)
+    avg_fee_per_order: float = Field(default=0.0, ge=0.0)
+    total_mrp_savings: float = Field(default=0.0, ge=0.0)
     most_bought_items: list[TopItemStat] = Field(default_factory=list)
     basket_histogram: list[BasketHistogramBucket] = Field(default_factory=list)
 

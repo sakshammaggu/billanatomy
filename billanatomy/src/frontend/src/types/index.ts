@@ -375,8 +375,11 @@ export interface BillSummary {
   total_paid: number;
   currency: string;
   hidden_fees_total: number;
+  small_cart_fee?: number;
+  handling_fee?: number;
   total_discount: number;
   items_count: number;
+  items_preview?: string[];
   detail_level: DetailLevel;
   source_type: SourceType | string;
   metadata?: Record<string, unknown>;
@@ -416,6 +419,7 @@ export interface BillFiltersParams {
   pickup?: string;
   drop?: string;
   has_surge?: boolean;
+  has_small_cart?: boolean;
   search?: string;
   sort_by?: "order_date" | "total_paid" | "created_at" | "user_rating";
   sort_desc?: boolean;
@@ -698,7 +702,13 @@ export interface QuickCommerceVerticalMetrics {
   small_cart_orders_count: number;
   small_cart_orders_pct: number;
   total_small_cart_fees: number;
+  avg_small_cart_fee: number;
+  small_cart_avg_basket: number;
   total_handling_fees: number;
+  total_delivery_fees: number;
+  total_surge_fees: number;
+  avg_fee_per_order: number;
+  total_mrp_savings: number;
   most_bought_items: TopItemStat[];
   basket_histogram: BasketHistogramBucket[];
 }

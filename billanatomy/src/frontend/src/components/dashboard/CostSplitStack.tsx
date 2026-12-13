@@ -50,7 +50,11 @@ function getComponentMeta(
     case "other_charges":
       return { shortLabel: fallbackLabel, color: "#78716C" };
     case "taxes":
-      return { shortLabel: "Taxes", color: "#2563EB" };
+      return {
+        shortLabel: "Taxes",
+        color:
+          baseColor.toLowerCase() === "#2563eb" ? "#0891B2" : "#2563EB",
+      };
     case "tip":
       return { shortLabel: "Tip", color: "#64748B" };
     default:

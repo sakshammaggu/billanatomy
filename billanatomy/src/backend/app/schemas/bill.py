@@ -165,6 +165,7 @@ class BillFilters(BaseModel):
     pickup: str | None = None
     drop: str | None = None
     has_surge: bool | None = None
+    has_small_cart: bool | None = None
     search: str | None = None
 
     @field_validator("service")
@@ -294,6 +295,8 @@ _SUMMARY_METADATA_KEYS: tuple[str, ...] = (
     "ticket_count",
     "store_name",
     "restaurant_address",
+    "mrp_savings",
+    "invoice_source",
 )
 
 
@@ -313,8 +316,11 @@ class BillSummary(BaseModel):
     total_paid: float
     currency: str = "INR"
     hidden_fees_total: float = 0.0
+    small_cart_fee: float = 0.0
+    handling_fee: float = 0.0
     total_discount: float = 0.0
     items_count: int = 0
+    items_preview: list[str] = Field(default_factory=list)
     detail_level: DetailLevel
     source_type: str
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -343,8 +349,11 @@ class BillSummary(BaseModel):
             total_paid=bill.total_paid,
             currency=bill.currency,
             hidden_fees_total=bill.hidden_fees_total,
+            small_cart_fee=bill.charges.small_cart_fee,
+            handling_fee=bill.charges.handling_fee,
             total_discount=bill.discounts.total_discount,
             items_count=len(bill.items),
+            items_preview=[item.name for item in bill.items[:3] if item.name],
             detail_level=bill.detail_level,
             source_type=bill.source_type,
             metadata=compact_meta,
