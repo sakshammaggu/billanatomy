@@ -18,12 +18,15 @@ Quick Commerce vertical (`/quick-commerce`) with **Blinkit** (`/quick-commerce/b
 - Most bought items: Frequently purchased
 - Basket size histogram: Order amount distribution
 
-## Backend: `GET /api/bills/stats/quick-commerce?service=...`
+## Backend: `GET /api/bills/stats/quick-commerce?service=...` & `GET /api/bills`
+- `QuickCommerceVerticalMetrics` (`app/schemas/aggregation.py` & `app/services/bill_stats.py`): `orders_per_week`, `avg_basket_size`, `avg_items_per_order`, `small_cart_orders_count`, `small_cart_orders_pct`, `total_small_cart_fees`, `avg_small_cart_fee`, `small_cart_avg_basket`, `total_handling_fees`, `total_delivery_fees`, `total_surge_fees`, `avg_fee_per_order`, `total_mrp_savings`, `most_bought_items`, and `basket_histogram` (`₹0–₹199` through `₹2,000+`).
+- `BillFilters` / `build_bill_query` / `_build_common_filters_dep` (`app/schemas/bill.py`, `app/services/bill_service.py`, `app/api/bills.py`): added `has_small_cart` filter and compact `small_cart_fee`, `handling_fee`, `items_preview`, `mrp_savings`, and `invoice_source` fields on `BillSummary`.
 
 ---
 
 ## Acceptance Criteria
-- [ ] `/quick-commerce` and `/quick-commerce/blinkit` render
-- [ ] Totals-only vs full shown differently
-- [ ] Small-cart fee analysis correct
-- [ ] Most bought items tracked
+- [x] `/quick-commerce` and `/quick-commerce/blinkit` render
+- [x] Totals-only vs full shown differently
+- [x] Small-cart fee analysis correct
+- [x] Most bought items tracked
+- [x] Basket size histogram & interactive bracket/item/small-cart filtering work end-to-end
