@@ -149,9 +149,17 @@ def _build_common_filters_dep(
         default=None,
         description="Filter orders with non-zero small-cart fees (`true`) or zero small-cart fees (`false`).",
     ),
+    event_type: str | None = Query(
+        default=None,
+        description="Filter events by exact category type (e.g. movies, concerts, dining).",
+    ),
+    venue: str | None = Query(
+        default=None,
+        description="Filter events by exact venue or cinema name.",
+    ),
     search: str | None = Query(
         default=None,
-        description="Case-insensitive search across merchant, order_ref, notes, items, and ride metadata.",
+        description="Case-insensitive search across merchant, order_ref, notes, items, ride, and event metadata.",
     ),
 ) -> BillFilters:
     """Parse and validate bill filters excluding vertical path collisions."""
@@ -203,6 +211,8 @@ def _build_common_filters_dep(
             drop=drop,
             has_surge=has_surge,
             has_small_cart=has_small_cart,
+            event_type=event_type,
+            venue=venue,
             search=search,
         )
     except (ValidationError, ValueError) as exc:

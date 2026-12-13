@@ -370,8 +370,25 @@ class VenueStat(BaseModel):
 
     venue: str
     booking_count: int = Field(default=0, ge=0)
+    ticket_count: int = Field(default=0, ge=0)
     total_spend: float = Field(default=0.0, ge=0.0)
     convenience_fees: float = Field(default=0.0, ge=0.0)
+
+
+class EventBookingFeeItem(BaseModel):
+    """Per-booking convenience fee and tax breakdown for Events analytics."""
+
+    bill_id: ObjectIdStr
+    merchant_name: str
+    event_type: str
+    venue: str | None = None
+    order_date: datetime
+    order_date_has_time: bool = True
+    ticket_count: int = Field(default=0, ge=0)
+    total_paid: float = Field(default=0.0, ge=0.0)
+    convenience_fee: float = Field(default=0.0, ge=0.0)
+    taxes: float = Field(default=0.0, ge=0.0)
+    fee_pct: float = Field(default=0.0, ge=0.0, le=100.0)
 
 
 class EventsVerticalMetrics(BaseModel):
@@ -382,8 +399,13 @@ class EventsVerticalMetrics(BaseModel):
     total_convenience_fees: float = Field(default=0.0, ge=0.0)
     avg_convenience_fee: float = Field(default=0.0, ge=0.0)
     convenience_fee_pct_of_spend: float = Field(default=0.0, ge=0.0, le=100.0)
+    bookings_with_conv_fee_count: int = Field(default=0, ge=0)
+    max_convenience_fee: float = Field(default=0.0, ge=0.0)
+    total_fnb_spend: float = Field(default=0.0, ge=0.0)
+    bookings_with_fnb_count: int = Field(default=0, ge=0)
     spend_by_type: list[EventTypeStat] = Field(default_factory=list)
     top_venues: list[VenueStat] = Field(default_factory=list)
+    booking_fee_breakdown: list[EventBookingFeeItem] = Field(default_factory=list)
 
 
 class VerticalStatsResponse(BaseModel):
