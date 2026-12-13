@@ -166,6 +166,8 @@ class BillFilters(BaseModel):
     drop: str | None = None
     has_surge: bool | None = None
     has_small_cart: bool | None = None
+    event_type: str | None = None
+    venue: str | None = None
     search: str | None = None
 
     @field_validator("service")
@@ -243,7 +245,17 @@ class BillFilters(BaseModel):
         normalized = normalize_tags(value)
         return normalized or None
 
-    @field_validator("merchant", "tag", "search", "vehicle_type", "pickup", "drop", mode="before")
+    @field_validator(
+        "merchant",
+        "tag",
+        "search",
+        "vehicle_type",
+        "pickup",
+        "drop",
+        "event_type",
+        "venue",
+        mode="before",
+    )
     @classmethod
     def clean_text_filters(cls, value: str | None) -> str | None:
         """Strip whitespace from text filters."""
@@ -289,10 +301,16 @@ _SUMMARY_METADATA_KEYS: tuple[str, ...] = (
     "drop_lat",
     "drop_lng",
     "venue",
+    "event_name",
     "event_type",
     "event_date",
     "seats",
+    "screen",
     "ticket_count",
+    "booking_id",
+    "district_order_id",
+    "district_bundle_emails",
+    "district_bundle_pdfs",
     "store_name",
     "restaurant_address",
     "mrp_savings",
@@ -318,6 +336,8 @@ class BillSummary(BaseModel):
     hidden_fees_total: float = 0.0
     small_cart_fee: float = 0.0
     handling_fee: float = 0.0
+    convenience_fee: float = 0.0
+    taxes: float = 0.0
     total_discount: float = 0.0
     items_count: int = 0
     items_preview: list[str] = Field(default_factory=list)
@@ -351,6 +371,8 @@ class BillSummary(BaseModel):
             hidden_fees_total=bill.hidden_fees_total,
             small_cart_fee=bill.charges.small_cart_fee,
             handling_fee=bill.charges.handling_fee,
+            convenience_fee=bill.charges.convenience_fee,
+            taxes=bill.charges.taxes,
             total_discount=bill.discounts.total_discount,
             items_count=len(bill.items),
             items_preview=[item.name for item in bill.items[:3] if item.name],

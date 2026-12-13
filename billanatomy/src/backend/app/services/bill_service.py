@@ -136,6 +136,18 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
             {"metadata.drop": {"$regex": drop_pattern, "$options": "i"}}
         )
 
+    if filters.event_type:
+        event_type_pattern = rf"^\s*{re.escape(filters.event_type)}\s*$"
+        and_clauses.append(
+            {"metadata.event_type": {"$regex": event_type_pattern, "$options": "i"}}
+        )
+
+    if filters.venue:
+        venue_pattern = rf"^\s*{re.escape(filters.venue)}\s*$"
+        and_clauses.append(
+            {"metadata.venue": {"$regex": venue_pattern, "$options": "i"}}
+        )
+
     if filters.search:
         pattern = re.escape(filters.search)
         and_clauses.append(
@@ -151,6 +163,13 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
                     {"metadata.vehicle_type": {"$regex": pattern, "$options": "i"}},
                     {"metadata.license_plate": {"$regex": pattern, "$options": "i"}},
                     {"metadata.driver_name": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.event_name": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.venue": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.event_type": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.seats": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.screen": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.booking_id": {"$regex": pattern, "$options": "i"}},
+                    {"metadata.district_order_id": {"$regex": pattern, "$options": "i"}},
                 ]
             }
         )

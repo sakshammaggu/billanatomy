@@ -16,6 +16,7 @@ from app.schemas.aggregation import (
     CostSplitItem,
     DetailCoverageSummary,
     DiscountRealitySummary,
+    EventBookingFeeItem,
     EventsVerticalMetrics,
     EventTypeStat,
     FeeBreakdownItem,
@@ -1298,23 +1299,45 @@ def _build_events_insights(
     total_tickets = 0
     total_conv_fee = summary["fee_totals"].get("convenience_fee", 0.0)
     total_spend = summary["total_spend"]
+    bookings_with_conv_fee = 0
+    max_conv_fee = 0.0
+    total_fnb_spend = 0.0
+    bookings_with_fnb = 0
 
     type_acc: dict[str, dict[str, Any]] = {}
     venue_acc: dict[str, dict[str, Any]] = {}
+    booking_fees: list[EventBookingFeeItem] = []
 
     for doc in docs:
         spend = round_currency(float(doc.get("total_paid") or 0.0))
-        fee_map, _hidden, _taxes, _tip = _extract_doc_charges(doc)
+        fee_map, _hidden, taxes, _tip = _extract_doc_charges(doc)
         conv_fee = fee_map.get("convenience_fee", 0.0)
+        if conv_fee > 0.0:
+            bookings_with_conv_fee += 1
+            if conv_fee > max_conv_fee:
+                max_conv_fee = conv_fee
+
         meta = doc.get("metadata")
         metadata = meta if isinstance(meta, dict) else {}
 
         event_type = str(metadata.get("event_type") or "events").strip().lower() or "events"
+        items = doc.get("items") or []
+        fnb_for_doc = round_currency(
+            sum(
+                float(it.get("line_total") or 0.0)
+                for it in items
+                if isinstance(it, dict)
+                and str(it.get("category") or "").lower() == "food_and_beverage"
+            )
+        )
+        if fnb_for_doc > 0.0:
+            total_fnb_spend = round_currency(total_fnb_spend + fnb_for_doc)
+            bookings_with_fnb += 1
+
         raw_tickets = metadata.get("ticket_count")
         if isinstance(raw_tickets, (int, float)) and int(raw_tickets) > 0:
             tickets = int(raw_tickets)
         else:
-            items = doc.get("items") or []
             tickets = sum(
                 max(1, int(it.get("quantity") or 1))
                 for it in items
@@ -1344,13 +1367,38 @@ def _build_events_insights(
                 {
                     "venue": venue,
                     "booking_count": 0,
+                    "ticket_count": 0,
                     "total_spend": 0.0,
                     "convenience_fees": 0.0,
                 },
             )
             v_bucket["booking_count"] += 1
+            v_bucket["ticket_count"] += tickets
             v_bucket["total_spend"] = round_currency(v_bucket["total_spend"] + spend)
             v_bucket["convenience_fees"] = round_currency(v_bucket["convenience_fees"] + conv_fee)
+
+        display_name = str(
+            metadata.get("event_name")
+            or doc.get("canonical_merchant")
+            or doc.get("merchant_name")
+            or "Event Booking"
+        ).strip()
+        fee_pct = _clamp_pct((conv_fee / spend) * 100.0) if spend > 0 and conv_fee > 0 else 0.0
+        booking_fees.append(
+            EventBookingFeeItem(
+                bill_id=str(doc["_id"]),
+                merchant_name=display_name,
+                event_type=event_type,
+                venue=venue or None,
+                order_date=ensure_utc(doc["order_date"]),
+                order_date_has_time=bool(metadata.get("order_date_has_time", True)),
+                ticket_count=tickets,
+                total_paid=spend,
+                convenience_fee=conv_fee,
+                taxes=taxes,
+                fee_pct=fee_pct,
+            )
+        )
 
     spend_by_type = sorted(
         (
@@ -1374,6 +1422,10 @@ def _build_events_insights(
         key=lambda v: (-v.total_spend, -v.booking_count, v.venue.lower()),
     )[:10]
 
+    booking_fees.sort(
+        key=lambda item: (-item.convenience_fee, -item.fee_pct, -item.order_date.timestamp(), item.bill_id)
+    )
+
     return EventsVerticalMetrics(
         total_bookings=total_bookings,
         total_tickets=total_tickets,
@@ -1384,8 +1436,13 @@ def _build_events_insights(
         convenience_fee_pct_of_spend=_clamp_pct((total_conv_fee / total_spend) * 100.0)
         if total_spend > 0
         else 0.0,
+        bookings_with_conv_fee_count=bookings_with_conv_fee,
+        max_convenience_fee=round_currency(max_conv_fee),
+        total_fnb_spend=total_fnb_spend,
+        bookings_with_fnb_count=bookings_with_fnb,
         spend_by_type=spend_by_type,
         top_venues=top_venues,
+        booking_fee_breakdown=booking_fees[:20],
     )
 
 

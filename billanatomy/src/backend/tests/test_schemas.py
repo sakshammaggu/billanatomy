@@ -142,10 +142,17 @@ async def test_document_schemas_roundtrip_serialization() -> None:
     assert list_dto.items[0].items_preview == ["Hyderabadi Biryani"]
     assert list_dto.items[0].small_cart_fee == 0.0
     assert list_dto.items[0].handling_fee == 0.0
+    assert list_dto.items[0].convenience_fee == 0.0
+    assert list_dto.items[0].taxes == 19.5
 
     qc_filter = BillFilters(vertical="quick-commerce", has_small_cart=True)
     assert qc_filter.vertical == "quick_commerce"
     assert qc_filter.has_small_cart is True
+
+    events_filter = BillFilters(vertical="events", event_type="movies", venue="PVR Nexus")
+    assert events_filter.vertical == "events"
+    assert events_filter.event_type == "movies"
+    assert events_filter.venue == "PVR Nexus"
 
     sync_doc = SyncState(
         id=ObjectId(),

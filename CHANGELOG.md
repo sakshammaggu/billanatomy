@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- **PR 13 — Events & Entertainment Vertical (`/events` & `/events/[service]`)**
+  - Backend: Extended `BillFilters` and `GET /api/bills` with `event_type` and `venue` filtering, expanded `search` coverage across Events metadata (`event_name`, `venue`, `event_type`, `seats`, `screen`, `booking_id`, `district_order_id`), added `convenience_fee` and `taxes` to `BillSummary`, and enriched `EventsVerticalMetrics` (`bookings_with_conv_fee_count`, `max_convenience_fee`, `total_fnb_spend`, `bookings_with_fnb_count`, per-booking `booking_fee_breakdown`, and `VenueStat.ticket_count`).
+  - Frontend: Enabled the `Events` sidebar navigation (`All Events`, `District`, and `BookMyShow` marked `Soon`) and built `/events` and `/events/[service]` using `EventsDashboardView`, `EventsServiceRouteView`, `EventsBreakdownCard`, `ConvenienceFeeCard`, `TopVenuesCard`, and `EventBookingCard` (expandable chronological timeline cards showing seats, showtime, screen, F&B line items, fee share, District bundle PDFs, and raw order details).
+  - Coming Soon & Shared UI: Routed `/events/bookmyshow` to `ComingSoonServiceState` with Wave 2 copy and invalid slugs to a provider-not-found fallback; upgraded `BillCard` and `OrderDetailDrawer` with Events badges and District metadata labels.
+  - Tests & Verification: Added backend API and schema tests covering Events filters, venue stats, and per-booking convenience fee breakdown (`112 passed`); verified `tsc --noEmit`, `npm run lint`, `npm run build` (22 static/PPR routes), and live desktop browser inspection across `/events`, `/events/district`, `/events/bookmyshow`, and `/events/unknown`.
+
 - **PR 12 — Quick Commerce Vertical (`/quick-commerce` & `/quick-commerce/[service]`)**
   - **Backend Quick Commerce Analytics & Filters (`billanatomy/src/backend`)**:
     - Extended `QuickCommerceVerticalMetrics` (`app/schemas/aggregation.py`) and `_build_quick_commerce_insights` (`app/services/bill_stats.py`) with `avg_small_cart_fee`, `small_cart_avg_basket`, `total_delivery_fees`, `total_surge_fees`, `avg_fee_per_order`, and `total_mrp_savings` alongside `orders_per_week`, `avg_basket_size`, `avg_items_per_order`, `small_cart_orders_count`/`pct`, `total_small_cart_fees`, `total_handling_fees`, `most_bought_items`, and `basket_histogram`.

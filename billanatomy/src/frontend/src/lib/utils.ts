@@ -336,3 +336,59 @@ export function getGoogleMapsRouteUrl(options: {
   }
   return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
 }
+
+export interface EventMetadataInfo {
+  eventName: string | null;
+  eventType: string | null;
+  venue: string | null;
+  screen: string | null;
+  seats: string | null;
+  eventDate: string | null;
+  ticketCount: number | null;
+  bookingId: string | null;
+  districtOrderId: string | null;
+  bundleEmails: number | null;
+  bundlePdfs: number | null;
+}
+
+export function extractEventMetadata(
+  metadata?: Record<string, unknown> | null
+): EventMetadataInfo {
+  const m = metadata ?? {};
+  return {
+    eventName: readOptionalString(m.event_name),
+    eventType: readOptionalString(m.event_type)?.toLowerCase() ?? null,
+    venue: readOptionalString(m.venue),
+    screen: readOptionalString(m.screen),
+    seats: readOptionalString(m.seats),
+    eventDate: readOptionalString(m.event_date),
+    ticketCount: readOptionalNumber(m.ticket_count),
+    bookingId: readOptionalString(m.booking_id),
+    districtOrderId: readOptionalString(m.district_order_id),
+    bundleEmails: readOptionalNumber(m.district_bundle_emails),
+    bundlePdfs: readOptionalNumber(m.district_bundle_pdfs),
+  };
+}
+
+export function formatEventTypeLabel(
+  eventType: string | null | undefined
+): string {
+  const normalized = (eventType ?? "events").trim().toLowerCase();
+  switch (normalized) {
+    case "movies":
+      return "Movies";
+    case "concerts":
+      return "Concerts";
+    case "dining":
+      return "Dining";
+    case "comedy":
+      return "Comedy";
+    case "sports":
+      return "Sports";
+    case "events":
+    case "":
+      return "Events";
+    default:
+      return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+  }
+}

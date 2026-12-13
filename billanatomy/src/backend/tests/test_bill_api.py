@@ -1175,3 +1175,169 @@ async def test_quick_commerce_stats_filters_small_cart_and_summary_fields(
     assert empty_qc["quick_commerce_insights"]["orders_per_week"] == 0.0
     assert empty_qc["quick_commerce_insights"]["small_cart_orders_count"] == 0
     assert len(empty_qc["quick_commerce_insights"]["basket_histogram"]) == 5
+
+
+async def test_events_stats_subsection_filters_and_booking_breakdown(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Events stats, per-booking convenience fee breakdown, type/venue filters, and metadata search work end-to-end."""
+    client, _ = bill_api_client
+
+    # 1. District Movie booking with F&B add-on + bundled PDF metadata
+    await Bill(
+        source_service="district",
+        vertical="events",
+        order_ref="TUAUDVV",
+        merchant_name="Ramayana",
+        order_date=datetime(2026, 11, 9, 20, 32, tzinfo=timezone.utc),
+        items=[
+            BillItem(
+                name="IMAX 3D Ticket",
+                quantity=2,
+                unit_price=750.0,
+                line_total=1500.0,
+                category="movies",
+            ),
+            BillItem(
+                name="Large Caramel Popcorn",
+                quantity=1,
+                unit_price=380.0,
+                line_total=380.0,
+                category="food_and_beverage",
+            ),
+        ],
+        charges=BillCharges(convenience_fee=75.0, taxes=13.5),
+        discounts=BillDiscounts(),
+        total_paid=1968.5,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "event_name": "Ramayana",
+            "event_type": "movies",
+            "venue": "PVR Nexus, Bengaluru",
+            "screen": "Audi 1 IMAX",
+            "seats": "J12, J13",
+            "event_date": "10 Nov 2026, 07:30 PM",
+            "ticket_count": 2,
+            "booking_id": "TUAUDVV",
+            "district_order_id": "10000088485596",
+            "district_bundle_emails": 3,
+            "district_bundle_pdfs": 2,
+        },
+    ).insert()
+
+    # 2. District Concert booking (highest convenience fee)
+    await Bill(
+        source_service="district",
+        vertical="events",
+        order_ref="DST-CON-901",
+        merchant_name="Coldplay: Music of the Spheres",
+        order_date=datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc),
+        items=[
+            BillItem(
+                name="Gold Standing Pass",
+                quantity=2,
+                unit_price=4500.0,
+                line_total=9000.0,
+                category="concerts",
+            )
+        ],
+        charges=BillCharges(convenience_fee=500.0, taxes=90.0),
+        discounts=BillDiscounts(),
+        total_paid=9590.0,
+        detail_level=DetailLevel.FULL,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "event_name": "Coldplay: Music of the Spheres",
+            "event_type": "concerts",
+            "venue": "DY Patil Stadium, Navi Mumbai",
+            "seats": "Gold Standing",
+            "event_date": "18 Jan 2027, 07:00 PM",
+            "ticket_count": 2,
+            "booking_id": "DST-CON-901",
+        },
+    ).insert()
+
+    # 3. District Dining booking (zero convenience fee)
+    await Bill(
+        source_service="district",
+        vertical="events",
+        order_ref="DST-DIN-204",
+        merchant_name="Burma Burma",
+        order_date=datetime(2026, 11, 25, 19, 45, tzinfo=timezone.utc),
+        items=[],
+        charges=BillCharges(),
+        discounts=BillDiscounts(other_discount=300.0),
+        total_paid=1700.0,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.EMAIL,
+        metadata={
+            "event_name": "Burma Burma",
+            "event_type": "dining",
+            "venue": "Indiranagar, Bengaluru",
+            "booking_id": "DST-DIN-204",
+        },
+    ).insert()
+
+    # Events vertical stats + District subsection scoping
+    ev = (await client.get("/api/bills/stats/events?service=district")).json()
+    assert ev["vertical"] == "events"
+    assert ev["service_scope"] == "district"
+    assert ev["bill_count"] == 3
+    # 1968.5 + 9590.0 + 1700.0 = 13258.5
+    assert ev["total_spend"] == 13258.5
+    ei = ev["events_insights"]
+    assert ei["total_bookings"] == 3
+    assert ei["total_tickets"] == 4
+    assert ei["total_convenience_fees"] == 575.0
+    assert ei["avg_convenience_fee"] == 191.67
+    assert ei["bookings_with_conv_fee_count"] == 2
+    assert ei["max_convenience_fee"] == 500.0
+    assert ei["total_fnb_spend"] == 380.0
+    assert ei["bookings_with_fnb_count"] == 1
+    assert [t["event_type"] for t in ei["spend_by_type"]] == ["concerts", "movies", "dining"]
+    assert ei["top_venues"][0]["venue"] == "DY Patil Stadium, Navi Mumbai"
+    assert ei["top_venues"][1]["ticket_count"] == 2
+    assert [b["merchant_name"] for b in ei["booking_fee_breakdown"]] == [
+        "Coldplay: Music of the Spheres",
+        "Ramayana",
+        "Burma Burma",
+    ]
+    assert ei["booking_fee_breakdown"][0]["convenience_fee"] == 500.0
+    assert ei["booking_fee_breakdown"][0]["taxes"] == 90.0
+    assert ei["booking_fee_breakdown"][1]["convenience_fee"] == 75.0
+    assert ei["booking_fee_breakdown"][2]["convenience_fee"] == 0.0
+
+    # BookMyShow (Wave 2 coming soon) returns clean empty stats
+    bms_empty = (await client.get("/api/bills/stats/events?service=bookmyshow")).json()
+    assert bms_empty["vertical"] == "events"
+    assert bms_empty["service_scope"] == "bookmyshow"
+    assert bms_empty["bill_count"] == 0
+    assert bms_empty["events_insights"]["total_bookings"] == 0
+    assert bms_empty["events_insights"]["booking_fee_breakdown"] == []
+
+    # Event type & venue filters + metadata search + BillSummary fields
+    movies_only = (await client.get("/api/bills?vertical=events&event_type=movies")).json()
+    assert movies_only["total"] == 1
+    mov_summary = movies_only["items"][0]
+    assert mov_summary["order_ref"] == "TUAUDVV"
+    assert mov_summary["convenience_fee"] == 75.0
+    assert mov_summary["taxes"] == 13.5
+    assert mov_summary["metadata"]["venue"] == "PVR Nexus, Bengaluru"
+    assert mov_summary["metadata"]["screen"] == "Audi 1 IMAX"
+    assert mov_summary["metadata"]["seats"] == "J12, J13"
+    assert mov_summary["metadata"]["district_bundle_pdfs"] == 2
+
+    venue_only = (
+        await client.get("/api/bills?vertical=events&venue=DY%20Patil%20Stadium%2C%20Navi%20Mumbai")
+    ).json()
+    assert venue_only["total"] == 1
+    assert venue_only["items"][0]["order_ref"] == "DST-CON-901"
+
+    by_seats = (await client.get("/api/bills?vertical=events&search=J13")).json()
+    assert by_seats["total"] == 1
+    assert by_seats["items"][0]["order_ref"] == "TUAUDVV"
+
+    by_dist_order = (await client.get("/api/bills?vertical=events&search=10000088485596")).json()
+    assert by_dist_order["total"] == 1
+    assert by_dist_order["items"][0]["order_ref"] == "TUAUDVV"
