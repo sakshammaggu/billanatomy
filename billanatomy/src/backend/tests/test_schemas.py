@@ -154,6 +154,12 @@ async def test_document_schemas_roundtrip_serialization() -> None:
     assert events_filter.event_type == "movies"
     assert events_filter.venue == "PVR Nexus"
 
+    fee_filter = BillFilters(fee_type="SMALL-CART-FEE")
+    assert fee_filter.fee_type == "small_cart_fee"
+    assert BillFilters(fee_type="any").fee_type == "any"
+    with pytest.raises(ValidationError):
+        BillFilters(fee_type="bogus_fee")
+
     sync_doc = SyncState(
         id=ObjectId(),
         source="gmail",

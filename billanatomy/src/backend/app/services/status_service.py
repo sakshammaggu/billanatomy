@@ -758,6 +758,7 @@ def _build_features_matrix(
                     "model BillCharges.hidden_fees_total: ready",
                     f"route /api/bills/stats/fees: {'mounted' if fees_route else 'pending'}",
                 ],
+                href="/hidden-costs" if fees_route else None,
             ),
             FeatureLiveStatus(
                 id="insights_engine",

@@ -176,7 +176,7 @@ Each PR maps to one plan file. PRs are ordered by dependency — each builds on 
 | **PR 11** | `feat/rides-vertical` | [11-rides-vertical.md](plans/11-rides-vertical.md) | Rides page + subsections: `/rides` & `/rides/uber` active, Rapido disabled with `Soon` tag ✅ | PR 9 |
 | **PR 12** | `feat/quick-commerce-vertical` | [12-quick-commerce-vertical.md](plans/12-quick-commerce-vertical.md) | Quick Commerce page + subsection: `/quick-commerce` & `/quick-commerce/blinkit` active ✅ | PR 9 |
 | **PR 13** | `feat/events-entertainment` | [13-events-entertainment.md](plans/13-events-entertainment.md) | Events page + subsections: `/events` & `/events/district` active, BookMyShow disabled with `Soon` tag ✅ | PR 9 |
-| **PR 14** | `feat/hidden-costs` | [14-hidden-costs.md](plans/14-hidden-costs.md) | Hidden Costs page: cross-app fee analysis, discount reality check | PR 10–13 |
+| **PR 14** | `feat/hidden-costs` | [14-hidden-costs.md](plans/14-hidden-costs.md) | Hidden Costs page: cross-app fee analysis, discount reality check ✅ | PR 10–13 |
 | **PR 15** | `feat/insights-engine` | [15-insights-engine.md](plans/15-insights-engine.md) | Insights engine + page: pattern detection, alerts, suggestions | PR 14 |
 | **PR 16** | `feat/user-reviews-ratings` | [16-user-reviews-ratings.md](plans/16-user-reviews-ratings.md) | User review system: manual ratings, notes, quality tags on orders | PR 10 |
 | **PR 17** | `feat/filtering-search` | [17-filtering-search.md](plans/17-filtering-search.md) | Global filtering: date range, service, restaurant, place, amount, search | PR 9 |

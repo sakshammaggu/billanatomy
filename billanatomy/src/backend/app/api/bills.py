@@ -149,6 +149,14 @@ def _build_common_filters_dep(
         default=None,
         description="Filter orders with non-zero small-cart fees (`true`) or zero small-cart fees (`false`).",
     ),
+    fee_type: str | None = Query(
+        default=None,
+        description=(
+            "Filter bills with non-zero hidden fee (`any`, `delivery_fee`, `platform_fee`, "
+            "`handling_fee`, `small_cart_fee`, `packaging_fee`, `surge_fee`, `convenience_fee`, "
+            "`shipping_fee`, or `other_charges`)."
+        ),
+    ),
     event_type: str | None = Query(
         default=None,
         description="Filter events by exact category type (e.g. movies, concerts, dining).",
@@ -211,6 +219,7 @@ def _build_common_filters_dep(
             drop=drop,
             has_surge=has_surge,
             has_small_cart=has_small_cart,
+            fee_type=fee_type,
             event_type=event_type,
             venue=venue,
             search=search,

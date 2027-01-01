@@ -40,6 +40,7 @@ class FeeBreakdownItem(BaseModel):
     label: str
     amount: float = Field(default=0.0, ge=0.0)
     share_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    bill_count: int = Field(default=0, ge=0)
 
 
 class DetailCoverageSummary(BaseModel):
@@ -110,6 +111,7 @@ class FeeOffenderBill(BaseModel):
     merchant_name: str
     canonical_merchant: str | None = None
     order_date: datetime
+    order_date_has_time: bool = True
     total_paid: float = Field(default=0.0, ge=0.0)
     hidden_fees_total: float = Field(default=0.0, ge=0.0)
     fee_pct: float = Field(default=0.0, ge=0.0)
@@ -140,6 +142,7 @@ class FeeStatsResponse(BaseModel):
     bill_count: int = Field(default=0, ge=0)
     bills_with_fees_count: int = Field(default=0, ge=0)
     offender_threshold_pct: float = Field(default=25.0, ge=0.0)
+    offenders_total_count: int = Field(default=0, ge=0)
     by_fee_type: list[FeeBreakdownItem] = Field(default_factory=list)
     by_service: list[ServiceFeeBreakdown] = Field(default_factory=list)
     discount_reality: DiscountRealitySummary = Field(default_factory=DiscountRealitySummary)

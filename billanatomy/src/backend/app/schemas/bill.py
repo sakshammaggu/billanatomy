@@ -7,7 +7,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.bill import Bill, BillCharges, BillDiscounts, BillFields, BillItem, BillSourcePDF
+from app.models.bill import (
+    HIDDEN_FEE_FIELDS,
+    Bill,
+    BillCharges,
+    BillDiscounts,
+    BillFields,
+    BillItem,
+    BillSourcePDF,
+)
 from app.models.catalog import infer_vertical_for_service
 from app.models.common import (
     ObjectIdStr,
@@ -166,9 +174,26 @@ class BillFilters(BaseModel):
     drop: str | None = None
     has_surge: bool | None = None
     has_small_cart: bool | None = None
+    fee_type: str | None = None
     event_type: str | None = None
     venue: str | None = None
     search: str | None = None
+
+    @field_validator("fee_type", mode="before")
+    @classmethod
+    def validate_fee_type_filter(cls, value: str | None) -> str | None:
+        """Normalize and validate optional hidden fee type filter."""
+        cleaned = strip_optional_str(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.lower().replace("-", "_")
+        allowed = {"any", *HIDDEN_FEE_FIELDS}
+        if normalized not in allowed:
+            raise ValueError(
+                f"Unsupported fee_type '{cleaned}'. Expected 'any' or one of: "
+                + ", ".join(HIDDEN_FEE_FIELDS)
+            )
+        return normalized
 
     @field_validator("service")
     @classmethod

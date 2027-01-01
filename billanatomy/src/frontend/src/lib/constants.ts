@@ -172,6 +172,82 @@ export const FEE_TYPE_COLORS = {
   shipping: "#A16207",
 } as const;
 
+export interface HiddenFeeMeta {
+  key: string;
+  label: string;
+  shortLabel: string;
+  color: string;
+}
+
+export const HIDDEN_FEE_META: Record<string, HiddenFeeMeta> = {
+  delivery_fee: {
+    key: "delivery_fee",
+    label: "Delivery fee",
+    shortLabel: "Delivery",
+    color: FEE_TYPE_COLORS.delivery,
+  },
+  surge_fee: {
+    key: "surge_fee",
+    label: "Surge fee",
+    shortLabel: "Surge",
+    color: FEE_TYPE_COLORS.surge,
+  },
+  shipping_fee: {
+    key: "shipping_fee",
+    label: "Shipping fee",
+    shortLabel: "Shipping",
+    color: FEE_TYPE_COLORS.shipping,
+  },
+  convenience_fee: {
+    key: "convenience_fee",
+    label: "Convenience fee",
+    shortLabel: "Convenience",
+    color: FEE_TYPE_COLORS.convenience,
+  },
+  handling_fee: {
+    key: "handling_fee",
+    label: "Handling fee",
+    shortLabel: "Handling",
+    color: FEE_TYPE_COLORS.handling,
+  },
+  platform_fee: {
+    key: "platform_fee",
+    label: "Platform fee",
+    shortLabel: "Platform",
+    color: FEE_TYPE_COLORS.platform,
+  },
+  small_cart_fee: {
+    key: "small_cart_fee",
+    label: "Small-cart fee",
+    shortLabel: "Small-cart",
+    color: "#D97706",
+  },
+  packaging_fee: {
+    key: "packaging_fee",
+    label: "Packaging fee",
+    shortLabel: "Packaging",
+    color: "#B45309",
+  },
+  other_charges: {
+    key: "other_charges",
+    label: "Other charges",
+    shortLabel: "Other",
+    color: "#78716C",
+  },
+};
+
+export function getHiddenFeeMeta(feeType: string): HiddenFeeMeta {
+  const normalized = feeType.trim().toLowerCase();
+  return (
+    HIDDEN_FEE_META[normalized] ?? {
+      key: normalized,
+      label: feeType,
+      shortLabel: feeType,
+      color: "#92400E",
+    }
+  );
+}
+
 export const DETAIL_LEVEL_META: Record<
   DetailLevel,
   { label: string; className: string }
@@ -230,7 +306,7 @@ export const NAV_ITEMS: NavItem[] = [
     readyInScaffold: true,
   },
   { label: "Travel", href: "/travel", icon: "travel", section: "primary", vertical: "travel" },
-  { label: "Hidden Costs", href: "/hidden-costs", icon: "hidden_costs", section: "analytics" },
+  { label: "Hidden Costs", href: "/hidden-costs", icon: "hidden_costs", section: "analytics", readyInScaffold: true },
   { label: "Insights", href: "/insights", icon: "insights", section: "analytics" },
   { label: "Settings", href: "/settings", icon: "settings", section: "system", readyInScaffold: true },
   { label: "System Status", href: "/status", icon: "status", section: "system", readyInScaffold: true },

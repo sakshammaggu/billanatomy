@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from app.models.bill import Bill
+from app.models.bill import HIDDEN_FEE_FIELDS, Bill
 from app.models.catalog import get_vertical_definition
 from app.models.common import ensure_utc, normalize_vertical_slug, round_currency
 from app.models.enums import DetailLevel, Vertical
@@ -56,16 +56,19 @@ MerchantSortField = Literal[
 ]
 TimelineGranularity = Literal["day", "week", "month"]
 
-_HIDDEN_FEE_DEFS: tuple[tuple[str, str], ...] = (
-    ("delivery_fee", "Delivery Fee"),
-    ("platform_fee", "Platform Fee"),
-    ("handling_fee", "Handling Fee"),
-    ("small_cart_fee", "Small Cart Fee"),
-    ("packaging_fee", "Packaging Fee"),
-    ("surge_fee", "Surge Fee"),
-    ("convenience_fee", "Convenience Fee"),
-    ("shipping_fee", "Shipping Fee"),
-    ("other_charges", "Other Charges"),
+_HIDDEN_FEE_LABEL_MAP: dict[str, str] = {
+    "delivery_fee": "Delivery Fee",
+    "platform_fee": "Platform Fee",
+    "handling_fee": "Handling Fee",
+    "small_cart_fee": "Small Cart Fee",
+    "packaging_fee": "Packaging Fee",
+    "surge_fee": "Surge Fee",
+    "convenience_fee": "Convenience Fee",
+    "shipping_fee": "Shipping Fee",
+    "other_charges": "Other Charges",
+}
+_HIDDEN_FEE_DEFS: tuple[tuple[str, str], ...] = tuple(
+    (field_name, _HIDDEN_FEE_LABEL_MAP[field_name]) for field_name in HIDDEN_FEE_FIELDS
 )
 _HIDDEN_FEE_LABELS: dict[str, str] = dict(_HIDDEN_FEE_DEFS)
 
@@ -497,22 +500,45 @@ async def get_fee_stats(
             "total_paid": 1,
             "charges": 1,
             "discounts": 1,
+            "metadata.order_date_has_time": 1,
         },
     )
 
     bills_with_fees_count = 0
+    fee_bill_counts: dict[str, int] = {key: 0 for key, _ in _HIDDEN_FEE_DEFS}
+    service_discounts: dict[tuple[str, str], float] = defaultdict(float)
+    total_discounts_acc = 0.0
+    coupon_discounts_acc = 0.0
+    cashback_acc = 0.0
+    other_discounts_acc = 0.0
     offenders: list[FeeOffenderBill] = []
     trend_acc: dict[str, dict[str, Any]] = {}
     offset_delta = timedelta(minutes=tz_offset_minutes)
 
     for doc in docs:
+        service_key = str(doc.get("source_service") or "other").strip().lower()
+        vertical_key = str(doc.get("vertical") or "other").strip().lower()
         total_paid = round_currency(float(doc.get("total_paid") or 0.0))
         fee_map, hidden_fees, _taxes, _tip = _extract_doc_charges(doc)
-        total_discount, _c, _cb, _od = _extract_doc_discounts(doc)
+        total_discount, coupon_disc, cashback_disc, other_disc = _extract_doc_discounts(doc)
         order_date = ensure_utc(doc["order_date"])
+        meta = doc.get("metadata")
+        metadata = meta if isinstance(meta, dict) else {}
+        has_time = bool(metadata.get("order_date_has_time", True))
+
+        total_discounts_acc = round_currency(total_discounts_acc + total_discount)
+        coupon_discounts_acc = round_currency(coupon_discounts_acc + coupon_disc)
+        cashback_acc = round_currency(cashback_acc + cashback_disc)
+        other_discounts_acc = round_currency(other_discounts_acc + other_disc)
+        service_discounts[(service_key, vertical_key)] = round_currency(
+            service_discounts[(service_key, vertical_key)] + total_discount
+        )
 
         if hidden_fees > 0.0:
             bills_with_fees_count += 1
+        for key, amt in fee_map.items():
+            if amt > 0.0:
+                fee_bill_counts[key] += 1
 
         if total_paid > 0.0 and hidden_fees > 0.0:
             fee_pct = round((hidden_fees / total_paid) * 100.0, 2)
@@ -521,11 +547,12 @@ async def get_fee_stats(
                 offenders.append(
                     FeeOffenderBill(
                         bill_id=str(doc["_id"]),
-                        source_service=str(doc.get("source_service") or "other"),
-                        vertical=str(doc.get("vertical") or "other"),
+                        source_service=service_key,
+                        vertical=vertical_key,
                         merchant_name=str(doc.get("merchant_name") or "Unknown"),
                         canonical_merchant=doc.get("canonical_merchant"),
                         order_date=order_date,
+                        order_date_has_time=has_time,
                         total_paid=total_paid,
                         hidden_fees_total=hidden_fees,
                         fee_pct=fee_pct,
@@ -552,6 +579,7 @@ async def get_fee_stats(
         t_bucket["bill_count"] += 1
 
     offenders.sort(key=lambda item: (-item.fee_pct, -item.hidden_fees_total, item.bill_id))
+    offenders_total_count = len(offenders)
     offenders = offenders[:offenders_limit]
 
     monthly_trend = [
@@ -569,6 +597,11 @@ async def get_fee_stats(
         for item in sorted(trend_acc.values(), key=lambda x: x["period"])
     ]
 
+    by_fee_type = [
+        item.model_copy(update={"bill_count": fee_bill_counts.get(item.fee_type, 0)})
+        for item in summary["by_fee_type"]
+    ]
+
     by_service = [
         ServiceFeeBreakdown(
             service=bucket.service,
@@ -578,8 +611,13 @@ async def get_fee_stats(
             fee_pct_of_spend=_clamp_pct((bucket.total_fees / bucket.total_spend) * 100.0)
             if bucket.total_spend > 0
             else 0.0,
-            total_discounts=bucket.total_discounts,
-            net_impact=round_currency(bucket.total_discounts - bucket.total_fees),
+            total_discounts=service_discounts.get(
+                (bucket.service, bucket.vertical), bucket.total_discounts
+            ),
+            net_impact=round_currency(
+                service_discounts.get((bucket.service, bucket.vertical), bucket.total_discounts)
+                - bucket.total_fees
+            ),
             bill_count=bucket.bill_count,
             avg_fee_per_order=round_currency(bucket.total_fees / bucket.bill_count)
             if bucket.bill_count > 0
@@ -591,18 +629,18 @@ async def get_fee_stats(
         )
     ]
 
-    discount_reality = DiscountRealitySummary(
-        total_discounts=summary["total_discounts"],
-        coupon_discounts=summary["coupon_discounts"],
-        cashback=summary["cashback"],
-        other_discounts=summary["other_discounts"],
-        total_hidden_fees=summary["total_hidden_fees"],
-        net_impact=summary["net_fee_impact"],
-        fees_exceeded_discounts=summary["total_hidden_fees"] > summary["total_discounts"],
-    )
-
     total_spend = summary["total_spend"]
     total_hidden_fees = summary["total_hidden_fees"]
+    discount_reality = DiscountRealitySummary(
+        total_discounts=total_discounts_acc,
+        coupon_discounts=coupon_discounts_acc,
+        cashback=cashback_acc,
+        other_discounts=other_discounts_acc,
+        total_hidden_fees=total_hidden_fees,
+        net_impact=round_currency(total_discounts_acc - total_hidden_fees),
+        fees_exceeded_discounts=total_hidden_fees > total_discounts_acc,
+    )
+
     return FeeStatsResponse(
         total_spend=total_spend,
         total_hidden_fees=total_hidden_fees,
@@ -614,7 +652,8 @@ async def get_fee_stats(
         bill_count=summary["bill_count"],
         bills_with_fees_count=bills_with_fees_count,
         offender_threshold_pct=offender_threshold_pct,
-        by_fee_type=summary["by_fee_type"],
+        offenders_total_count=offenders_total_count,
+        by_fee_type=by_fee_type,
         by_service=by_service,
         discount_reality=discount_reality,
         biggest_offenders=offenders,
