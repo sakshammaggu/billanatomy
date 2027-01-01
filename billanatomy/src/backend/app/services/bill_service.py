@@ -8,7 +8,7 @@ from typing import Any, Literal
 from beanie import PydanticObjectId, SortDirection
 from pymongo.errors import DuplicateKeyError
 
-from app.models.bill import Bill
+from app.models.bill import HIDDEN_FEE_FIELDS, Bill
 from app.models.common import normalize_merchant_key, normalize_slug, normalize_tags, round_currency
 from app.models.enums import DetailLevel, SourceType
 from app.models.merchant import Merchant
@@ -71,6 +71,17 @@ def build_bill_query(filters: BillFilters | None) -> dict[str, Any]:
         query["charges.small_cart_fee"] = {"$gt": 0.0}
     elif filters.has_small_cart is False:
         query["charges.small_cart_fee"] = {"$lte": 0.0}
+    if filters.fee_type == "any":
+        and_clauses.append(
+            {
+                "$or": [
+                    {f"charges.{field_name}": {"$gt": 0.0}}
+                    for field_name in HIDDEN_FEE_FIELDS
+                ]
+            }
+        )
+    elif filters.fee_type is not None:
+        query[f"charges.{filters.fee_type}"] = {"$gt": 0.0}
     if filters.min_rating is not None:
         query["user_rating"] = {"$gte": filters.min_rating}
 

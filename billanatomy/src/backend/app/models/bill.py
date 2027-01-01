@@ -51,6 +51,19 @@ class BillItem(BaseModel):
         return round_currency(value)
 
 
+HIDDEN_FEE_FIELDS: tuple[str, ...] = (
+    "delivery_fee",
+    "platform_fee",
+    "handling_fee",
+    "small_cart_fee",
+    "packaging_fee",
+    "surge_fee",
+    "convenience_fee",
+    "shipping_fee",
+    "other_charges",
+)
+
+
 class BillCharges(BaseModel):
     """Itemized fees, surcharges, taxes, and tips attached to a bill."""
 
@@ -87,17 +100,7 @@ class BillCharges(BaseModel):
     @property
     def hidden_fees_total(self) -> float:
         """Sum non-tax, non-tip platform and service surcharges."""
-        return round_currency(
-            self.delivery_fee
-            + self.platform_fee
-            + self.handling_fee
-            + self.small_cart_fee
-            + self.packaging_fee
-            + self.surge_fee
-            + self.convenience_fee
-            + self.shipping_fee
-            + self.other_charges
-        )
+        return round_currency(sum(float(getattr(self, field)) for field in HIDDEN_FEE_FIELDS))
 
     @property
     def total_charges(self) -> float:
