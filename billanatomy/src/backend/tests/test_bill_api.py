@@ -1341,3 +1341,122 @@ async def test_events_stats_subsection_filters_and_booking_breakdown(
     by_dist_order = (await client.get("/api/bills?vertical=events&search=10000088485596")).json()
     assert by_dist_order["total"] == 1
     assert by_dist_order["items"][0]["order_ref"] == "TUAUDVV"
+
+
+async def test_hidden_costs_fee_type_filter_offender_count_and_breakdown(
+    bill_api_client: tuple[httpx.AsyncClient, DatabaseManager],
+) -> None:
+    """Fee stats report per-type bill counts, uncapped offender totals, date-only flags, discount math, and fee_type filters."""
+    client, _ = bill_api_client
+    await _seed_rich_dataset()
+
+    # Add a zero-fee bill to confirm fee_type=any excludes zero-fee orders
+    await Bill(
+        source_service="zomato",
+        vertical="food",
+        order_ref="ZOM-ZERO-999",
+        merchant_name="Local Cafe",
+        order_date=datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc),
+        charges=BillCharges(),
+        discounts=BillDiscounts(),
+        total_paid=200.0,
+        detail_level=DetailLevel.TOTALS_ONLY,
+        source_type=SourceType.MANUAL,
+        metadata={"order_date_has_time": False},
+    ).insert()
+
+    # Insert a raw legacy doc with total_discount=0 while coupon_discount=40.0
+    # and high fee % (80/200 = 40%) with date-only metadata
+    bills_col = Bill.get_pymongo_collection()
+    await bills_col.insert_one(
+        {
+            "source_service": "blinkit",
+            "vertical": "quick_commerce",
+            "order_ref": "BLK-LEGACY-888",
+            "merchant_name": "Blinkit - Indiranagar",
+            "canonical_merchant": None,
+            "order_date": datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc),
+            "parsed_at": datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc),
+            "items": [],
+            "charges": {
+                "delivery_fee": 35.0,
+                "platform_fee": 0.0,
+                "handling_fee": 15.0,
+                "small_cart_fee": 30.0,
+                "packaging_fee": 0.0,
+                "surge_fee": 0.0,
+                "convenience_fee": 0.0,
+                "shipping_fee": 0.0,
+                "taxes": 0.0,
+                "tip": 0.0,
+                "other_charges": 0.0,
+            },
+            "discounts": {
+                "coupon_code": "LEGACY40",
+                "coupon_discount": 40.0,
+                "cashback": 0.0,
+                "other_discount": 0.0,
+                "total_discount": 0.0,
+            },
+            "total_paid": 200.0,
+            "currency": "INR",
+            "detail_level": "totals_only",
+            "source_type": "email",
+            "metadata": {"order_date_has_time": False},
+            "user_tags": [],
+            "is_reviewed": False,
+            "created_at": datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc),
+            "updated_at": datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc),
+        }
+    )
+
+    # Full fee stats with truncated offenders_limit=2
+    fees = (await client.get("/api/bills/stats/fees?offenders_limit=2")).json()
+    # 7 original fee-bearing + 1 legacy = 8 (zero-fee excluded)
+    assert fees["bill_count"] == 9
+    assert fees["bills_with_fees_count"] == 8
+    # Hidden fees: 386.0 + 80.0 = 466.0
+    assert fees["total_hidden_fees"] == 466.0
+    # Discounts: 80.0 + 40.0 (legacy component fallback) = 120.0 -> net = -346.0
+    assert fees["discount_reality"]["total_discounts"] == 120.0
+    assert fees["discount_reality"]["net_impact"] == -346.0
+    assert fees["discount_reality"]["fees_exceeded_discounts"] is True
+    # Sum of service discounts & net impacts reconcile exactly with discount_reality
+    assert round(sum(s["total_discounts"] for s in fees["by_service"]), 2) == 120.0
+    assert round(sum(s["net_impact"] for s in fees["by_service"]), 2) == -346.0
+    assert round(sum(m["total_discounts"] for m in fees["monthly_trend"]), 2) == 120.0
+
+    # Per-fee-type bill counts populated
+    fee_map = {item["fee_type"]: item for item in fees["by_fee_type"]}
+    assert fee_map["delivery_fee"]["amount"] == 150.0
+    assert fee_map["delivery_fee"]["bill_count"] >= 3
+    assert fee_map["small_cart_fee"]["bill_count"] >= 2
+
+    # Offenders total count reflects all 4 bills >= 25% even when limit=2
+    assert fees["offenders_total_count"] == 4
+    assert len(fees["biggest_offenders"]) == 2
+    assert fees["biggest_offenders"][0]["merchant_name"] == "Blinkit - Indiranagar"
+    assert fees["biggest_offenders"][0]["fee_pct"] == 40.0
+    assert fees["biggest_offenders"][0]["order_date_has_time"] is False
+    assert fees["biggest_offenders"][1]["merchant_name"] == "Biryani Blues - Indiranagar"
+    assert fees["biggest_offenders"][1]["order_date_has_time"] is True
+
+    # Higher threshold narrows offenders cleanly
+    strict = (await client.get("/api/bills/stats/fees?offender_threshold_pct=35")).json()
+    assert strict["offenders_total_count"] == 1
+
+    # fee_type filters on GET /api/bills
+    with_any_fee = (await client.get("/api/bills?fee_type=any")).json()
+    assert with_any_fee["total"] == 8
+
+    with_delivery = (await client.get("/api/bills?fee_type=delivery_fee")).json()
+    assert with_delivery["total"] == fee_map["delivery_fee"]["bill_count"]
+
+    with_conv = (await client.get("/api/bills?fee_type=convenience_fee")).json()
+    assert with_conv["total"] == fee_map["convenience_fee"]["bill_count"] == 2
+    assert {item["source_service"] for item in with_conv["items"]} == {"district", "uber"}
+
+    # Hyphenated alias works; invalid fee_type returns 422
+    with_small_cart = (await client.get("/api/bills?fee_type=small-cart-fee")).json()
+    assert with_small_cart["total"] == fee_map["small_cart_fee"]["bill_count"]
+    assert (await client.get("/api/bills?fee_type=unknown_fee")).status_code == 422

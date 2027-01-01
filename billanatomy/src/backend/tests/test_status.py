@@ -105,6 +105,7 @@ async def test_status_reports_live_catalog_features_and_empty_db_counts(
     assert "active" in features_by_id["pdf_parser"]["summary"].lower()
     assert features_by_id["bills_crud_api"]["status"] == "live"
     assert features_by_id["hidden_costs"]["status"] == "live"
+    assert features_by_id["hidden_costs"]["href"] == "/hidden-costs"
     assert features_by_id["user_reviews_ratings"]["status"] == "live"
     assert features_by_id["filtering_search"]["status"] == "live"
 
