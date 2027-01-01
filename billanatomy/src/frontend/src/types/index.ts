@@ -422,6 +422,7 @@ export interface BillFiltersParams {
   drop?: string;
   has_surge?: boolean;
   has_small_cart?: boolean;
+  fee_type?: string;
   event_type?: string;
   venue?: string;
   search?: string;
@@ -489,6 +490,7 @@ export interface FeeBreakdownItem {
   label: string;
   amount: number;
   share_pct: number;
+  bill_count?: number;
 }
 
 export interface DetailCoverageSummary {
@@ -543,6 +545,7 @@ export interface FeeOffenderBill {
   merchant_name: string;
   canonical_merchant?: string | null;
   order_date: string;
+  order_date_has_time?: boolean;
   total_paid: number;
   hidden_fees_total: number;
   fee_pct: number;
@@ -569,6 +572,7 @@ export interface FeeStatsResponse {
   bill_count: number;
   bills_with_fees_count: number;
   offender_threshold_pct: number;
+  offenders_total_count?: number;
   by_fee_type: FeeBreakdownItem[];
   by_service: ServiceFeeBreakdown[];
   discount_reality: DiscountRealitySummary;
